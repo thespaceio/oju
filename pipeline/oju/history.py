@@ -199,3 +199,108 @@ def load(path) -> tuple[list, dict]:
         return data.get("events", []), data.get("meta", {})
     except (OSError, ValueError):
         return [], {}
+
+
+# ---------------------------------------------------------------- filling the past from newsroom archives
+
+def wp_url(base: str, keyword: str, after: str, before: str, page: int) -> str:
+    params = {"search": keyword, "after": after, "before": before, "per_page": "100", "page": str(page),
+              "orderby": "date", "order": "desc", "_fields": "link,title,date_gmt,excerpt"}
+    return f"{base.rstrip('/')}/wp-json/wp/v2/posts?" + urllib.parse.urlencode(params)
+
+
+def parse_wp(body: bytes, source: str, gaz) -> list[dict]:
+    data = json.loads(body)
+    if not isinstance(data, list):
+        raise ValueError(str(data.get("message") if isinstance(data, dict) else data)[:120])
+    out = []
+    for p in data:
+        title = (p.get("title") or {}).get("rendered", "") if isinstance(p.get("title"), dict) else str(p.get("title") or "")
+        excerpt = (p.get("excerpt") or {}).get("rendered", "") if isinstance(p.get("excerpt"), dict) else ""
+        when = p.get("date_gmt")
+        published = news.parse_date(when + "Z" if when and not when.endswith("Z") else when)
+        story = news.make_story(gaz, title=title, url=p.get("link", ""), source=source, published=published,
+                                summary=excerpt, origin="archive")
+        if story and story["sev"] > 0 and story["local"]:
+            out.append(story)
+    return out
+
+
+def backfill_wp(staging: list[dict], meta: dict, *, fetcher, gaz, config: dict, now: datetime,
+                budget_s: float = 300.0, sleep=time.sleep) -> tuple[list[dict], dict, str]:
+    """Fetch past incident stories from WordPress newsrooms, a few queries per run."""
+    start = (now.astimezone(LAGOS) - timedelta(days=WINDOW_DAYS)).date()
+    live_since = meta.get("live_since") or now.astimezone(LAGOS).date().isoformat()
+    after = datetime(start.year, start.month, start.day, tzinfo=LAGOS).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    ls = datetime.fromisoformat(live_since).replace(tzinfo=LAGOS)
+    before = (ls + timedelta(days=1)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    done = set(meta.get("wp_done", []))
+    failed = dict(meta.get("wp_failed", {}))
+    have = {s["id"] for s in staging}
+    started = time.monotonic()
+    requests = 0
+    note = ""
+    out_of_time = False
+    for outlet in config["outlets"]:
+        name = outlet["name"]
+        for kw in config["keywords"]:
+            if out_of_time or failed.get(name, 0) >= 2:
+                break  # a newsroom that refused twice is not asked again
+            key = f"{name}|{kw}"
+            if key in done:
+                continue
+            ok = True
+            for page in range(1, config.get("pages", 3) + 1):
+                if time.monotonic() - started > budget_s:
+                    out_of_time = True
+                    break
+                if requests:
+                    sleep(1.5)
+                requests += 1
+                try:
+                    body = fetcher(wp_url(outlet["base"], kw, after, before, page), timeout=30,
+                                   headers={"Accept": "application/json"})
+                    rows = parse_wp(body, name, gaz)
+                except (FetchError, ValueError) as e:
+                    msg = str(e)
+                    if page > 1 and ("400" in msg or "invalid_page" in msg):
+                        break  # past the last page
+                    failed[name] = failed.get(name, 0) + 1
+                    note = f"{name}: {msg}"[:160]
+                    ok = False
+                    break
+                for st in rows:
+                    if st["id"] not in have:
+                        have.add(st["id"])
+                        staging.append(st)
+                if len(json.loads(body)) < 100:
+                    break
+            if ok and not out_of_time:
+                done.add(key)
+        if out_of_time:
+            break
+    if out_of_time:
+        note = "time budget used, continuing next run"
+    kws = config["keywords"]
+    total = len(config["outlets"]) * len(kws)
+    complete = all(failed.get(o["name"], 0) >= 2 or all(f"{o['name']}|{k}" in done for k in kws) for o in config["outlets"])
+    meta = {**meta, "wp_done": sorted(done), "wp_failed": failed, "wp_complete": complete}
+    return staging, meta, note or f"{len(staging)} past stories from {len(done)}/{total} searches"
+
+
+def rebuild_backfill(archive: list[dict], staging: list[dict], meta: dict, *, stop_words, place_of, lga_of=None) -> tuple[list[dict], dict]:
+    """Regroup every past story into incidents and swap them in for the old filled-in ones."""
+    live = [r for r in archive if r.get("origin") == "live"]
+    live_ids = {sid for r in live for sid in r.get("story_ids", [])}
+    live_since = meta.get("live_since", "9999")
+    pool = [s for s in staging if s["id"] not in live_ids and lagos_date(s["published"]) < live_since]
+    filled = [record(ev, "backfill", lga_of) for ev in events_mod.cluster(pool, stop_words, place_of=place_of)]
+    days = sorted({r["d"] for r in filled})
+    if meta.get("wp_complete") and days:
+        first = min(days)
+        d0 = datetime.fromisoformat(first).date()
+        end = datetime.fromisoformat(live_since).date()
+        meta = {**meta, "backfilled": [(d0 + timedelta(days=i)).isoformat() for i in range((end - d0).days)]}
+    out = live + filled
+    out.sort(key=lambda r: r["t"], reverse=True)
+    return out, meta

@@ -175,12 +175,16 @@ def update_history(out_dir: Path, events: list[dict], env: dict, fetcher: Fetche
     archive = history.merge(archive, events, now, lga_of)
     meta.setdefault("live_since", now.astimezone(history.LAGOS).date().isoformat())
     note = ""
-    if env.get("OJU_BACKFILL", "1") != "0":
-        query = json.loads((DATA / "feeds.json").read_text(encoding="utf-8"))["gdelt"]["query"]
-        archive, meta, note = history.backfill(
-            archive, meta, fetcher=fetcher, gaz=gaz, stop_words=stop, place_of=place_of, query=query, now=now,
-            budget_s=float(env.get("OJU_BACKFILL_SECONDS", "420")), lga_of=lga_of,
+    staging = _load_json(hdir / "past_stories.json") or []
+    if env.get("OJU_BACKFILL", "1") != "0" and not meta.get("wp_complete"):
+        config = json.loads((DATA / "feeds.json").read_text(encoding="utf-8"))["wp_backfill"]
+        staging, meta, note = history.backfill_wp(
+            staging, meta, fetcher=fetcher, gaz=gaz, config=config, now=now,
+            budget_s=float(env.get("OJU_BACKFILL_SECONDS", "300")),
             sleep=time.sleep if fetcher is fetch else (lambda _s: None))
+        _write_json(hdir / "past_stories.json", staging)
+    if staging:
+        archive, meta = history.rebuild_backfill(archive, staging, meta, stop_words=stop, place_of=place_of, lga_of=lga_of)
     _write_json(hdir / "archive.json", {"meta": meta, "events": archive})
     _write_json(hdir / "summary.json", history.summarize(archive, [s.code for s in gaz.states], meta, now))
     return st.ok(len(archive), note)

@@ -87,3 +87,37 @@ def test_backfill_fills_days_and_stops_on_rate_limit():
     archive, meta, note = history.backfill(archive, meta, fetcher=lambda u, **k: b'{"articles": []}', gaz=GAZ,
                                            stop_words=state_stop_words(GAZ), place_of=None, query="q", now=NOW, sleep=lambda s: None)
     assert len(meta["backfilled"]) == 90 and note.endswith("complete")
+
+
+def test_wp_backfill_collects_regroups_and_resumes():
+    config = {"outlets": [{"name": "Punch", "base": "https://punchng.com"}, {"name": "Blocked", "base": "https://blocked.ng"}],
+              "keywords": ["gunmen", "flood"], "pages": 2}
+
+    def fetcher(url, **kw):
+        q = parse_qs(urlsplit(url).query)
+        if "blocked.ng" in url:
+            raise FetchError("HTTP 403")
+        if q["search"][0] == "gunmen" and q["page"][0] == "1":
+            return json.dumps([
+                {"link": "https://punchng.com/a", "title": {"rendered": "Gunmen kill 6 in Zamfara village"}, "date_gmt": "2026-12-10T08:00:00",
+                 "excerpt": {"rendered": "<p>Bandits struck Anka.</p>"}},
+                {"link": "https://punchng.com/b", "title": {"rendered": "Six killed as gunmen attack Zamfara village"}, "date_gmt": "2026-12-10T11:00:00",
+                 "excerpt": {"rendered": ""}},
+                {"link": "https://punchng.com/c", "title": {"rendered": "Senate passes budget"}, "date_gmt": "2026-12-10T11:00:00"},
+            ]).encode()
+        return b"[]"
+
+    from oju.http import FetchError
+    meta = {"live_since": "2026-12-30"}
+    staging, meta, note = history.backfill_wp([], meta, fetcher=fetcher, gaz=GAZ, config=config, now=NOW, sleep=lambda s: None)
+    assert len(staging) == 2  # the budget story is not an incident
+    assert meta["wp_failed"] == {"Blocked": 2} and meta["wp_complete"]
+    live = [history.record(ev(1, "2026-12-30T09:00:00+00:00"), "live")]
+    archive, meta = history.rebuild_backfill(live, staging, meta, stop_words=state_stop_words(GAZ), place_of=None)
+    filled = [r for r in archive if r["origin"] == "backfill"]
+    assert len(filled) == 1 and filled[0]["n"] == 1 and filled[0]["cas"]["killed"] == 6 and filled[0]["d"] == "2026-12-10"
+    assert meta["backfilled"][0] == "2026-12-10" and meta["backfilled"][-1] == "2026-12-29"
+    # a later run with nothing left to fetch makes no requests
+    staging2, meta2, _ = history.backfill_wp(staging, meta, fetcher=lambda *a, **k: (_ for _ in ()).throw(AssertionError("no fetch")),
+                                             gaz=GAZ, config=config, now=NOW, sleep=lambda s: None)
+    assert staging2 == staging
