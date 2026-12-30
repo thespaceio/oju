@@ -159,12 +159,12 @@ def summarize(archive: list[dict], state_codes: list[str], meta: dict, now: date
         toll = r.get("cas") or {}
         if toll.get("killed") or toll.get("abducted"):
             spot = r.get("lga") or (r.get("place") or {}).get("name") or "-"
-            keys = [(c, spot, toll.get("killed", 0), toll.get("abducted", 0)) for c in r.get("states", [])]
-            seen = [recent[k] for k in keys if k in recent]
+            marks = [(c, spot, toll.get("killed", 0), toll.get("abducted", 0)) for c in r.get("states", [])]
+            seen = [recent[m] for m in marks if m in recent]
             if any((datetime.fromisoformat(r["d"]) - datetime.fromisoformat(d)).days <= 14 for d in seen):
                 continue
-            for k in keys:
-                recent[k] = r["d"]
+            for m in marks:
+                recent[m] = r["d"]
         if r.get("origin") == "live":
             live_days.add(r["d"])
         cas = {k: v for k, v in (r.get("cas") or {}).items() if v <= events_mod.MAX_SINGLE_INCIDENT}
