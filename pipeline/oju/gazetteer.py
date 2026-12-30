@@ -22,6 +22,8 @@ LGA_STOPLIST = {
     "Brass", "Logo", "Awe", "Bali", "Zing", "Toro", "Mani", "Sabon Gari", "Central",
     "Municipal", "Garki", "Patani", "Isoko North", "Isoko South", "Oshimili North",
     "Ifelodun", "Irepodun", "Surulere", "Nasarawa", "Obi", "Bassa", "Zango", "Mashi",
+    # common surnames that would place stories about people on the wrong map
+    "Ojo", "Rabah", "Bosso", "Shani", "Ningi", "Wamba", "Kaura", "Danja", "Sanga", "Shira",
 }
 
 # Phrases removed before matching because they name regions, not states.

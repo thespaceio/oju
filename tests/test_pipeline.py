@@ -49,6 +49,8 @@ BOUNDARIES = {"type": "FeatureCollection", "features": [
     ("Students protest in Ibadan, Lagos, Kano, Enugu over fees", []),  # roundup, too many states
     ("Bandits attack Birnin Gwari travellers", ["KD"]),
     ("Jos residents flee", ["PL"]),
+    ("Mr Ojo wins award", []),  # surname, not the Lagos LGA
+    ("Bandits strike Kaura Namoda again", ["ZA"]),
 ])
 def test_tag(gaz, text, expected):
     assert gaz.tag(text) == expected
