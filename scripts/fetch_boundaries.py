@@ -18,7 +18,8 @@ from oju.http import fetch  # noqa: E402
 
 API = "https://www.geoboundaries.org/api/current/gbOpen/NGA/ADM1/"
 ALIASES = {"nassarawa": "nasarawa", "fct": "federal capital territory", "abuja": "federal capital territory",
-           "federal capital territory abuja": "federal capital territory", "akwa-ibom": "akwa ibom",
+           "federal capital territory abuja": "federal capital territory",
+           "abuja federal capital territory": "federal capital territory", "akwa-ibom": "akwa ibom",
            "cross-river": "cross river"}
 
 

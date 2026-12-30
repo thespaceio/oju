@@ -63,7 +63,14 @@ def collect_news(gaz: Gazetteer, fetcher: Fetcher, statuses: list, previous: lis
     url = news.gdelt_url(g["query"], g["timespan"], g["maxrecords"])
     st = SourceStatus("gdelt", "GDELT news index", "https://api.gdeltproject.org/api/v2/doc/doc")
     try:
-        items = news.parse_gdelt(fetcher(url, timeout=40), gaz)
+        try:
+            body = fetcher(url, timeout=40)
+        except FetchError as e:
+            if "429" not in str(e) or fetcher is not fetch:
+                raise
+            time.sleep(12)  # GDELT asks for one request every few seconds per IP
+            body = fetcher(url, timeout=40)
+        items = news.parse_gdelt(body, gaz)
         groups.append(items)
         st.ok(len(items))
     except Exception as e:  # noqa: BLE001
@@ -289,6 +296,13 @@ def main(argv: list[str] | None = None) -> int:
     incidents = sum(1 for s in live["stories"] if s["sev"] > 0)
     print(f"  stories: {len(live['stories'])} ({incidents} incidents, "
           f"{sum(1 for s in live['stories'] if s['sev'] > 0 and s['states'])} placed on a state)")
+    print(f"  areas for contacts: {live.get('areas_source')}")
+    for d in live["disasters"][:15]:
+        print(f"  gdacs {d['level']:6} {d['type']} {d['state'] or '--'} {d['name']} ({d['from']} to {d['to']})")
+    for code in sorted(levels.get("alert", [])):
+        print(f"  ALERT {code}: {' | '.join(live['states'][code]['reasons'])}")
+    for s in [x for x in live["stories"] if x["sev"] > 0][:40]:
+        print(f"  sev{s['sev']} {','.join(s['states']) or '--':8} {'/'.join(s['cats']):22} {s['source'][:14]:14} {s['title'][:90]}")
     ok = sum(1 for s in live["sources"] if s["status"] == "ok")
     return 0 if ok else 1
 
