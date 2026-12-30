@@ -53,14 +53,25 @@ def _num(token: str) -> int | None:
     return NUMBER_WORDS.get(token)
 
 
+# Above this, a number is almost always a yearly or cumulative total
+# ("over 1,000 killed this year", "Lassa fever: 288 deaths"), not one incident.
+MAX_SINGLE_INCIDENT = 200
+CUMULATIVE = re.compile(r"\b(?:this year|so far|since (?:january|the start)|in \d{4}|records?|recorded|cumulative|total of|toll for)\b", re.I)
+
+
 def casualties(text: str) -> dict[str, int]:
     out: dict[str, int] = {}
+    if CUMULATIVE.search(text or ""):
+        return out
     for kind, patterns in CASUALTY_RX.items():
         best = 0
         for rx in patterns:
             for m in rx.finditer(text or ""):
+                token = m.group(1).replace(",", "")
                 n = _num(m.group(1))
-                if n and n < 5000:
+                if token.isdigit() and len(token) == 4 and 1900 <= n <= 2100:
+                    continue  # a year, not a count
+                if n and n <= MAX_SINGLE_INCIDENT:
                     best = max(best, n)
         if best:
             out[kind] = best

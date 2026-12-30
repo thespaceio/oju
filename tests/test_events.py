@@ -28,7 +28,9 @@ def story(gaz, title, source, hour, summary=""):
     ("Seven killed in fresh attack on Benue community", {"killed": 7}),
     ("Again, armed herders kill 10 in Benue community", {"killed": 10}),
     ("Gunmen abduct 25 worshippers, kill two in Kaduna church", {"abducted": 25, "killed": 2}),
-    ("Lassa fever: Nigeria records 288 deaths", {"killed": 288}),
+    ("Lassa fever: Nigeria records 288 deaths", {}),  # cumulative, not one incident
+    ("Over 1,000 killed in Benue this year, says group", {}),
+    ("In 2025 bandits killed farmers", {}),
     ("Bandits kidnap scores in Zamfara", {}),
     ("Tanker explosion: death toll rises to 98", {"killed": 98}),
     ("12 passengers injured as bus crashes", {"injured": 12}),

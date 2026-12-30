@@ -106,6 +106,7 @@ def backfill(archive: list[dict], meta: dict, *, fetcher, gaz, stop_words, place
             try:
                 body = fetcher(gdelt_day_url(query, day), timeout=40)
                 stories = news.parse_gdelt(body, gaz)
+                raw = len(json.loads(body).get("articles", []) or [])
                 break
             except (FetchError, ValueError) as e:
                 body = None
@@ -118,12 +119,13 @@ def backfill(archive: list[dict], meta: dict, *, fetcher, gaz, stop_words, place
             break
         note = ""
         # Keep only what was published that Lagos day; GDELT dates are crawl times.
-        stories = [s for s in stories if lagos_date(s["published"]) == d.isoformat() and not known.intersection([s["id"]])]
+        stories = [s for s in stories if s.get("local", True) and lagos_date(s["published"]) == d.isoformat()
+                   and not known.intersection([s["id"]])]
         day_events = events_mod.cluster(stories, stop_words, place_of=place_of)
         for ev in day_events:
             archive.append(record(ev, "backfill", lga_of))
             added += 1
-        print(f"    backfill {d}: {len(stories)} stories, {len(day_events)} incidents")
+        print(f"    backfill {d}: {raw} articles, {len(stories)} kept, {len(day_events)} incidents")
         done.add(d.isoformat())
     meta = {**meta, "backfilled": sorted(done)}
     archive.sort(key=lambda r: r["t"], reverse=True)
@@ -152,7 +154,7 @@ def summarize(archive: list[dict], state_codes: list[str], meta: dict, now: date
             continue
         if r.get("origin") == "live":
             live_days.add(r["d"])
-        cas = r.get("cas") or {}
+        cas = {k: v for k, v in (r.get("cas") or {}).items() if v <= events_mod.MAX_SINGLE_INCIDENT}
         vals = {"n": 1, "s3": 1 if r["sev"] >= 3 else 0, "k": cas.get("killed", 0), "a": cas.get("abducted", 0)}
         for k in keys:
             nat[k][i] += vals[k]
