@@ -400,6 +400,10 @@ def main(argv: list[str] | None = None) -> int:
               f"national {summ['national']['totals']}")
         top = sorted(summ["states"].items(), key=lambda kv: -kv[1]["totals"]["n"])[:6]
         print("  most incidents:", ", ".join(f"{c} {v['totals']['n']} ({v['totals']['k']} killed)" for c, v in top))
+        arch = (_load_json(args.out / "history" / "archive.json") or {}).get("events", [])
+        print(f"  newsroom archive refusals: {(_load_json(args.out / 'history' / 'archive.json') or {}).get('meta', {}).get('wp_failed')}")
+        for r in sorted(arch, key=lambda r: -(r.get("cas") or {}).get("killed", 0))[:15]:
+            print(f"    toll {(r.get('cas') or {}).get('killed', 0):4} {r['d']} {','.join(r['states'])} {(r.get('place') or {}).get('name', '')[:14]:14} x{r['n']} {r['title'][:90]}")
     for d in live["disasters"][:15]:
         print(f"  gdacs {d['level']:6} {d['type']} {d['state'] or '--'} {d['name']} ({d['from']} to {d['to']})")
     for lvl in ("alert", "watch"):
