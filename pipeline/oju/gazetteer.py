@@ -165,7 +165,9 @@ class Gazetteer:
 # the village.
 PLACE_RANK = {"village": 0, "neighbourhood": 1, "quarter": 1, "suburb": 2, "town": 3, "lga": 4, "city": 5}
 PLACE_STOP = {"Central", "North", "South", "East", "West", "Market", "Police", "Army", "State", "Government",
-              "Local", "Federal", "University", "General", "Hospital", "Senate", "Court", "Police Division"}
+              "Local", "Federal", "University", "General", "Hospital", "Senate", "Court", "Police Division",
+              # towns that are also the surnames of public figures who are in the news daily
+              "Kwankwaso", "Shettima", "Ganduje", "Dogara", "Yari", "Akpabio", "Sanwo", "Fintiri", "Zulum"}
 
 
 class PlaceFinder:

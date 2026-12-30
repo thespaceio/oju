@@ -92,3 +92,24 @@ def test_telegram_escapes_html(gaz):
     ev = events.cluster([story(gaz, "Gunmen <b>kill</b> 3 in Kano & flee", "X<script>", 13)], state_stop_words(gaz))[0]
     msg = telegram.format_event(ev, {"KN": "Kano"}, "https://example.org/")
     assert "<script>" not in msg and "&lt;script&gt;" in msg
+
+
+def test_follow_ups_join_the_first_report(gaz):
+    areas = [{"n": "Owerri", "s": "IM", "lat": 5.48, "lon": 7.03, "k": "city"}]
+    pf = PlaceFinder(areas, gaz)
+    stories = [
+        story(gaz, "Plane crash in Owerri kills five", "Punch", 6, "An XEJet aircraft crashed in Owerri, Imo State."),
+        story(gaz, "Owerri aircraft crash: death toll rises to four, one survivor", "Daily Trust", 8, "XEJet crash in Owerri, Imo."),
+        story(gaz, "Owerri XEJet plane crash: investigators recover black box", "Blueprint", 10, "In Owerri, Imo State."),
+        story(gaz, "Sole survivor of XEJet crash dies in Owerri hospital", "Vanguard", 12, "Imo State."),
+        story(gaz, "Okorocha blasts Uzodimma over Owerri roads after gunmen attack police in Imo", "Daily Post", 12, ""),
+    ]
+    evs = events.cluster(stories, state_stop_words(gaz), place_of=pf.find)
+    crash = [e for e in evs if e["cats"][0] == "accident"]
+    assert len(crash) == 1 and crash[0]["n_outlets"] == 4
+    assert crash[0]["place"]["name"] == "Owerri"
+
+
+def test_politician_surnames_are_not_places(gaz):
+    pf = PlaceFinder([{"n": "Kwankwaso", "s": "KN", "lat": 11.8, "lon": 8.2, "k": "village"}], gaz)
+    assert pf.find("Kwankwaso accuses Yusuf of betrayal in Kano", ["KN"]) is None

@@ -87,17 +87,23 @@ def same_event(a: dict, b: dict) -> bool:
     if not set(a["cats"][:1]) & set(b["cats"]):
         return False
     ka, kb = a["_kill"], b["_kill"]
-    if ka and kb and ka != kb:
-        return False  # different death tolls: almost always different incidents
     shared = a["_tok"] & b["_tok"]
+    same_place = bool(a.get("_place") and b.get("_place") and a["_place"]["name"] == b["_place"]["name"])
+    words = {w for w in shared if not w.isdigit()}
+    if ka and kb and ka != kb and not (same_place and words):
+        return False  # different tolls are different incidents, unless the toll changed at the same place
     small = min(len(a["_tok"]), len(b["_tok"])) or 1
     if len(shared) >= 2 and len(shared) / small >= 0.5:
+        return True
+    # Follow-up stories ("black box recovered", "survivor dies") name the same
+    # place and share at least one distinctive word with the first report.
+    if same_place and words:
         return True
     if ka and ka == kb:
         # The same toll in the same state and category within a day and a half
         # is very likely the same incident once it is not a small number, or
-        # when the headlines share another word or name the same place.
-        if ka >= 5 or len(shared) >= 2 or (a.get("_place") and a.get("_place") == b.get("_place")):
+        # when the headlines share another word.
+        if ka >= 5 or len(shared) >= 2:
             return True
     return False
 

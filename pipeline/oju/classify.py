@@ -51,7 +51,7 @@ RULES: list[tuple[str, re.Pattern, int]] = [
                            r"fuel scarcity", r"fuel queue", r"petrol scarcity", r"network outage",
                            r"service outage", r"disco\b", r"\btcn\b", r"vandali[sz]"), 1),
     ("cyber", _rx(r"hack(?:ed|ers?|ing)?\b", r"data breach", r"breach", r"data leak", r"leaked data", r"ponzi",
-                  r"phishing", r"cyber", r"ransomware", r"scam", r"fraudsters?", r"sim swap", r"\befcc\b"), 1),
+                  r"phishing", r"cyber", r"ransomware", r"scam", r"fraudsters?", r"sim swap", r"internet fraud", r"yahoo boys?"), 1),
     ("traffic", _rx(r"gridlock", r"traffic (?:jam|gridlock|congestion|diversion|situation|update|light)", r"heavy traffic",
                     r"road closure", r"closes? (?:road|bridge)", r"diversion",
                     r"lastma", r"\bfrsc\b", r"expressway", r"bridge (?:closure|repair)"), 1),

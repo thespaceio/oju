@@ -174,6 +174,8 @@ def parse_gdelt(body: bytes, gaz: Gazetteer) -> list[dict]:
     data = json.loads(text)
     stories = []
     for art in data.get("articles", []) or []:
+        if (art.get("language") or "English") != "English":
+            continue  # the keyword rules only read English
         story = make_story(gaz, title=art.get("title", ""), url=art.get("url", ""),
                            source=art.get("domain") or "GDELT", published=parse_date(art.get("seendate")),
                            image=art.get("socialimage") or None, origin="gdelt")
