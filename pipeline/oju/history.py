@@ -157,8 +157,10 @@ def summarize(archive: list[dict], state_codes: list[str], meta: dict, now: date
         if i is None or r.get("sev", 0) <= 0:
             continue
         toll = r.get("cas") or {}
-        if toll.get("killed") or toll.get("abducted"):
-            spot = r.get("lga") or (r.get("place") or {}).get("name") or "-"
+        spot = r.get("lga") or (r.get("place") or {}).get("name") or "-"
+        # Small tolls with no place are too common to tell apart, so only a
+        # known place or a large toll marks a follow-up.
+        if (toll.get("killed") or toll.get("abducted")) and (spot != "-" or max(toll.get("killed", 0), toll.get("abducted", 0)) >= 10):
             marks = [(c, spot, toll.get("killed", 0), toll.get("abducted", 0)) for c in r.get("states", [])]
             seen = [recent[m] for m in marks if m in recent]
             if any((datetime.fromisoformat(r["d"]) - datetime.fromisoformat(d)).days <= 14 for d in seen):
