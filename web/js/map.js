@@ -82,7 +82,7 @@ export class OjuMap {
   _init() {
     const m = this.map;
     const empty = { type: 'FeatureCollection', features: [] };
-    for (const id of ['states', 'bubbles', 'fires', 'disasters', 'places', 'contacts', 'me']) m.addSource(id, { type: 'geojson', data: empty });
+    for (const id of ['states', 'bubbles', 'events', 'fires', 'disasters', 'places', 'contacts', 'me']) m.addSource(id, { type: 'geojson', data: empty });
 
     m.addLayer({ id: 'states-fill', type: 'fill', source: 'states', paint: {
       'fill-color': LEVEL_COLOR,
@@ -107,6 +107,11 @@ export class OjuMap {
       'circle-color': ['match', ['get', 'kind'], 'police', '#4d9fff', 'hospital', '#1fb978', '#ef4b4b'],
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 3.5, 15, 7],
       'circle-stroke-color': '#0b1117', 'circle-stroke-width': 1.5,
+    } });
+    m.addLayer({ id: 'events', type: 'circle', source: 'events', paint: {
+      'circle-color': ['match', ['get', 'sev'], 3, '#ef4b4b', 2, '#f0a531', '#8c9aa8'],
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, ['+', 4, ['min', 4, ['get', 'n']]], 10, ['+', 7, ['min', 5, ['get', 'n']]]],
+      'circle-opacity': 0.9, 'circle-stroke-color': '#0b1117', 'circle-stroke-width': 1.5,
     } });
     m.addLayer({ id: 'contacts', type: 'circle', source: 'contacts', paint: {
       'circle-color': '#a78bfa', 'circle-radius': 6, 'circle-stroke-color': '#1d1430', 'circle-stroke-width': 2,
@@ -136,7 +141,7 @@ export class OjuMap {
       m.on('mouseenter', id, () => { m.getCanvas().style.cursor = 'pointer'; });
       m.on('mouseleave', id, () => { m.getCanvas().style.cursor = ''; });
     }
-    for (const id of ['places', 'contacts', 'disasters', 'fires']) {
+    for (const id of ['events', 'places', 'contacts', 'disasters', 'fires']) {
       m.on('click', id, (e) => {
         const f = e.features?.[0];
         if (!f) return;

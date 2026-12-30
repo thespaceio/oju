@@ -159,3 +159,64 @@ class Gazetteer:
                 uniq.append(a)
         uniq.sort(key=lambda o: (o["s"], o["n"]))
         return uniq
+
+
+# How specific a place is. A story naming both a village and its LGA goes on
+# the village.
+PLACE_RANK = {"village": 0, "neighbourhood": 1, "quarter": 1, "suburb": 2, "town": 3, "lga": 4, "city": 5}
+PLACE_STOP = {"Central", "North", "South", "East", "West", "Market", "Police", "Army", "State", "Government",
+              "Local", "Federal", "University", "General", "Hospital", "Senate", "Court", "Police Division"}
+
+
+class PlaceFinder:
+    """Finds the most specific named place in a story, inside the states it is about.
+
+    Looking only inside the story's own states keeps common village names
+    (there are many "Unguwan…" and "Gidan…") from landing in the wrong place.
+    """
+
+    def __init__(self, areas: list[dict], gaz: Gazetteer):
+        self.by_state: dict[str, list[dict]] = {}
+        for a in areas:
+            name = a.get("n", "").strip()
+            if len(name) < 4 or name in PLACE_STOP or name in gaz.terms and gaz.terms[name] != a["s"]:
+                continue
+            if not name[0].isupper():
+                continue
+            self.by_state.setdefault(a["s"], []).append(a)
+        self._rx: dict[str, tuple] = {}
+
+    def _pattern(self, state: str):
+        if state not in self._rx:
+            rows = self.by_state.get(state, [])
+            index: dict[str, dict] = {}
+            for r in rows:
+                cur = index.get(r["n"])
+                if cur is None or PLACE_RANK.get(r.get("k"), 9) < PLACE_RANK.get(cur.get("k"), 9):
+                    index[r["n"]] = r
+            names = sorted(index, key=len, reverse=True)
+            rx = re.compile(r"(?<![\w-])(" + "|".join(re.escape(n) for n in names) + r")(?![\w-])") if names else None
+            self._rx[state] = (rx, index)
+        return self._rx[state]
+
+    def find(self, text: str, states: list[str]) -> dict | None:
+        best = None
+        for code in states:
+            rx, index = self._pattern(code)
+            if not rx:
+                continue
+            for m in rx.finditer(text or ""):
+                r = index[m.group(1)]
+                cand = (PLACE_RANK.get(r.get("k"), 9), m.start())
+                if best is None or cand < best[0]:
+                    best = (cand, {"name": r["n"], "state": code, "lat": r["lat"], "lon": r["lon"], "kind": r.get("k", "")})
+        return best[1] if best else None
+
+
+def state_stop_words(gaz: Gazetteer) -> set[str]:
+    """Lower-case words of state and capital names, ignored when comparing headlines."""
+    words = set()
+    for s in gaz.states:
+        for part in (s.name, s.capital):
+            words.update(w.lower() for w in re.findall(r"[A-Za-z]+", part))
+    return words

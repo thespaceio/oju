@@ -23,11 +23,24 @@ It also has a private mode. You can give your own contacts an area (Lekki, Wuse,
 
 A source that fails is shown as failed in the app ("14 of 18 sources live") instead of quietly disappearing.
 
+## Incidents, not headlines
+
+Four newsrooms reporting one attack count as one incident. Stories are grouped when they share a state and a category, appear within 36 hours of each other, use enough of the same distinctive words and don't report different death tolls ([`pipeline/oju/events.py`](pipeline/oju/events.py)). Each incident shows how many outlets reported it, links to every one of them, and carries the highest toll any of them gave for people killed, abducted, injured or missing.
+
+Incidents are pinned to the most specific place the story names inside its state: a village, a neighbourhood, a town or an LGA from OpenStreetMap. When none is named, the incident stays at state level.
+
+## Alerts
+
+* **Telegram channel.** Every run posts new serious incidents (severity 2 or 3) to a Telegram channel, at most eight per run and never the same incident twice. Each message carries state and category hashtags such as `#Benue #Security`, so people can search for their state.
+* **Watch list.** In the app you can watch states. While Oju is open on your phone or in a browser tab, it notifies you about new serious incidents there. A static site cannot wake a closed app, which is what the Telegram channel is for.
+
 ## How a state gets its colour
 
 Each story is sorted by plain keyword rules in [`pipeline/oju/classify.py`](pipeline/oju/classify.py) into a category (security, accidents, fire, flood and weather, health, protests, power and fuel, scams and cyber, traffic) and a severity from 0 to 3. Severity 3 means the report mentions deaths, injuries, abductions or an explosion. Stories are placed on a state only when they name it clearly, through [`pipeline/oju/gazetteer.py`](pipeline/oju/gazetteer.py). Ambiguous words such as Niger, Delta, Rivers and Plateau only count with "State" after them or through a town in that state, and "Niger Delta" never counts.
 
-* **Alert:** a severity 3 report in the last 12 hours, a weighted score of 8 or more in the last 24 hours, an orange or red GDACS alert, or an ongoing internet outage.
+Scores are built from incidents, not stories. An incident reported by more outlets weighs a little more, up to double.
+
+* **Alert:** a severity 3 incident in the last 12 hours, a weighted score of 8 or more in the last 24 hours, an orange or red GDACS alert, or an ongoing internet outage.
 * **Watch:** a score of 2 or more, a weather warning (heavy rain, extreme heat, thunderstorm, poor visibility), any GDACS alert or any outage.
 * **Calm:** nothing of the above.
 
@@ -63,7 +76,7 @@ python tests/e2e/check_app.py http://localhost:8000/      # optional, needs Play
 ## Deploying your own copy
 
 1. Fork the repository and set **Settings → Pages → Source** to **GitHub Actions**.
-2. Optional secrets under **Settings → Secrets and variables → Actions**: `FIRMS_MAP_KEY` ([get one](https://firms.modaps.eosdis.nasa.gov/api/map_key/)) and `CLOUDFLARE_RADAR_TOKEN` (a Cloudflare API token with Radar read access).
+2. Optional secrets under **Settings → Secrets and variables → Actions**: `FIRMS_MAP_KEY` ([get one](https://firms.modaps.eosdis.nasa.gov/api/map_key/)), `CLOUDFLARE_RADAR_TOKEN` (a Cloudflare API token with Radar read access) and `TELEGRAM_BOT_TOKEN` (from @BotFather). Optional variables on the same page: `TELEGRAM_CHAT_ID` (the channel's @username, with the bot added as an admin) and `OJU_TELEGRAM_URL` (the channel's `https://t.me/…` link, shown in the app).
 3. Run the **Refresh state boundaries** workflow once, then **Collect live data and publish**. After that the second workflow runs every 30 minutes.
 
 GitHub pauses scheduled workflows in a repository that has had no activity for 60 days; re-enable it from the Actions tab if that happens.

@@ -235,3 +235,10 @@ input:focus, textarea:focus, select:focus { border-color: var(--green); }
 .legend .l-alert { background: var(--alert); } .legend .l-watch { background: var(--watch); } .legend .l-calm { background: var(--calm); }
 .noscript { padding: 80px 20px; text-align: center; }
 .kbd { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background: #0c1218; padding: 1px 5px; border-radius: 5px; border: 1px solid var(--line); }
+
+.toll { display: inline-block; font-size: 12px; font-weight: 750; color: #ffb3b3; background: rgba(239,75,75,.14); border-radius: 6px; padding: 1px 7px; margin-bottom: 4px; }
+.tag.confirmed { color: #7ff0b9; border-color: #1f5a3a; }
+.outlets { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
+.outlets summary { cursor: pointer; }
+.outlets a { text-decoration: none; color: var(--text); }
+.outlets a:hover { text-decoration: underline; }

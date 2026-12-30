@@ -17,9 +17,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import news, sources
+from . import events as events_mod
+from . import news, sources, telegram
 from .classify import CATEGORIES, classify
-from .gazetteer import DATA, Gazetteer
+from .gazetteer import DATA, Gazetteer, PlaceFinder, state_stop_words
 from .geo import StateLocator
 from .http import FetchError, SourceStatus, fetch
 
@@ -89,29 +90,30 @@ def collect_news(gaz: Gazetteer, fetcher: Fetcher, statuses: list, previous: lis
     return news.merge_stories(*groups, previous=refreshed, now=now)
 
 
-def summarize_states(gaz: Gazetteer, stories: list[dict], weather: dict, fires: list, disasters: list,
+def summarize_states(gaz: Gazetteer, events: list[dict], weather: dict, fires: list, disasters: list,
                      outages: list, now: datetime) -> dict[str, dict]:
     out: dict[str, dict] = {}
     day_ago = now - timedelta(hours=24)
     half_day = now - timedelta(hours=12)
     for st in gaz.states:
-        out[st.code] = {"counts": {}, "score": 0.0, "deaths": 0, "latest": None, "fires": 0,
+        out[st.code] = {"counts": {}, "score": 0.0, "deaths": 0, "latest": None, "fires": 0, "casualties": {},
                         "disasters": [], "outages": [], "reasons": []}
-    for s in stories:
-        if s["sev"] <= 0:
+    for ev in events:
+        last = datetime.fromisoformat(ev["last_seen"])
+        if last < day_ago:
             continue
-        published = datetime.fromisoformat(s["published"])
-        if published < day_ago:
-            continue
-        weight = INCIDENT_WEIGHT[s["sev"]] * (1.0 if published >= half_day else 0.5)
-        for code in s["states"]:
+        # More outlets make an event a little more certain, never more than double.
+        weight = INCIDENT_WEIGHT[ev["sev"]] * (1.0 if last >= half_day else 0.5) * min(2.0, 1 + 0.25 * (ev["n_outlets"] - 1))
+        for code in ev["states"]:
             box = out[code]
-            for c in s["cats"]:
+            for c in ev["cats"][:1]:
                 box["counts"][c] = box["counts"].get(c, 0) + 1
             box["score"] += weight
-            if s["sev"] == 3 and published >= half_day:
+            if ev["sev"] == 3 and last >= half_day:
                 box["deaths"] += 1
-            box["latest"] = max(box["latest"] or s["published"], s["published"])
+            for k, v in (ev.get("casualties") or {}).items():
+                box["casualties"][k] = box["casualties"].get(k, 0) + v
+            box["latest"] = max(box["latest"] or ev["last_seen"], ev["last_seen"])
     for f in fires:
         out[f[2]]["fires"] += 1
     for d in disasters:
@@ -132,9 +134,11 @@ def summarize_states(gaz: Gazetteer, stories: list[dict], weather: dict, fires: 
         if incident_total:
             top = sorted(box["counts"].items(), key=lambda kv: -kv[1])[:3]
             parts = ", ".join(f"{n} {CATEGORIES[c].lower()}" for c, n in top)
-            reasons.append(f"News in the last 24 hours: {parts}")
+            reasons.append(f"Incidents in the last 24 hours: {parts}")
         if box["deaths"]:
-            reasons.append(f"{box['deaths']} report{'s' if box['deaths'] > 1 else ''} of deaths, injuries or abductions in the last 12 hours")
+            reasons.append(f"{box['deaths']} incident{'s' if box['deaths'] > 1 else ''} with deaths, injuries or abductions in the last 12 hours")
+        if box["casualties"]:
+            reasons.append("Reported toll, last 24 hours: " + events_mod.casualty_text(box["casualties"]))
         w = weather.get(code) or {}
         for flag in w.get("flags", []):
             reasons.append(f"Weather: {flag}")
@@ -154,6 +158,37 @@ def summarize_states(gaz: Gazetteer, stories: list[dict], weather: dict, fires: 
         box["reasons"] = reasons
         box["weather"] = w or None
     return out
+
+
+def send_alerts(events: list[dict], previous, env: dict, fetcher: Fetcher, gaz: Gazetteer, now: datetime):
+    """Telegram alerts for new serious events. Returns (status, story ids already alerted)."""
+    st = SourceStatus("telegram", "Telegram alert channel", "https://telegram.org/")
+    prev = previous if isinstance(previous, dict) else {}
+    already = set(prev.get("alerted") or [])
+    first_run = "alerted" not in prev
+    token, chat = env.get("TELEGRAM_BOT_TOKEN"), env.get("TELEGRAM_CHAT_ID")
+    new = telegram.pick_new(events, already, now)
+    if not token or not chat:
+        st.skip("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set")
+    elif first_run:
+        st.skip("first run: marking current events as seen instead of sending a backlog")
+    else:
+        names = {s.code: ("FCT" if s.code == "FC" else s.name) for s in gaz.states}
+        site = env.get("OJU_SITE_URL", "https://thespaceio.github.io/oju/")
+        sent = 0
+        try:
+            for ev in new:
+                telegram.send(fetcher, token, chat, telegram.format_event(ev, names, site))
+                already.update(ev["story_ids"])
+                sent += 1
+            st.ok(sent)
+        except Exception as e:  # noqa: BLE001
+            st.error(f"sent {sent}, then {type(e).__name__}: {e}")
+    # Everything current counts as seen, so nothing old is sent later; keep the list bounded.
+    for ev in events:
+        if first_run or not token or ev not in new:
+            already.update(ev["story_ids"])
+    return st, sorted(already)[-3000:]
 
 
 def build(out_dir: Path, fetcher: Fetcher = fetch, env: dict | None = None, now: datetime | None = None) -> dict:
@@ -246,6 +281,16 @@ def build(out_dir: Path, fetcher: Fetcher = fetch, env: dict | None = None, now:
                     _write_json(out_dir / "places" / "areas.json", areas)
             except Exception as e:  # noqa: BLE001 - places still count as ok
                 st.note = f"areas failed: {type(e).__name__}: {e}"[:200]
+            if fetcher is fetch:
+                time.sleep(5)
+            try:
+                body = fetcher("https://overpass-api.de/api/interpreter", timeout=300, max_bytes=120 * 1024 * 1024,
+                               data=("data=" + urllib.parse.quote(sources.VILLAGES_QUERY)).encode())
+                villages = sources.parse_overpass_areas(body, locator)
+                if villages:
+                    _write_json(out_dir / "places" / "villages.json", [[v["n"], v["s"], v["lat"], v["lon"]] for v in villages])
+            except Exception as e:  # noqa: BLE001
+                st.note = (st.note + f"; villages failed: {type(e).__name__}: {e}")[:200]
             total = 0
             for code, rows in per_state.items():
                 _write_json(out_dir / "places" / f"{code}.json", rows)
@@ -258,15 +303,24 @@ def build(out_dir: Path, fetcher: Fetcher = fetch, env: dict | None = None, now:
             st.error(f"{type(e).__name__}: {e}")
     statuses.append(st)
     osm_areas = _load_json(out_dir / "places" / "areas.json")
+    villages = _load_json(out_dir / "places" / "villages.json") or []
+    place_rows = (osm_areas or gaz.lga_index(locator)) + [{"n": v[0], "s": v[1], "lat": v[2], "lon": v[3], "k": "village"} for v in villages]
+    finder = PlaceFinder(place_rows, gaz)
+    events = events_mod.cluster(stories, state_stop_words(gaz), place_of=finder.find)
 
-    summary = summarize_states(gaz, stories, weather, fires, disasters, outages, now)
+    alert_status, alerted = send_alerts(events, previous, env, fetcher, gaz, now)
+    statuses.append(alert_status)
+
+    summary = summarize_states(gaz, events, weather, fires, disasters, outages, now)
     live = {
         "generated_at": now.isoformat(timespec="seconds"),
         "boundaries": "exact" if locator.exact else "approximate",
         "categories": CATEGORIES,
         "sources": [s.to_dict() for s in statuses],
         "states": summary,
+        "events": events,
         "stories": stories,
+        "alerted": alerted,
         "fires": fires,
         "disasters": disasters,
         "outages": outages,
@@ -278,6 +332,8 @@ def build(out_dir: Path, fetcher: Fetcher = fetch, env: dict | None = None, now:
                    for s in gaz.states]
     _write_json(out_dir / "states.json", states_meta)
     _write_json(out_dir / "areas.json", osm_areas if osm_areas else gaz.lga_index(locator))
+    tg = env.get("OJU_TELEGRAM_URL", "")
+    _write_json(out_dir / "config.json", {"telegram_url": tg if tg.startswith("https://t.me/") else ""})
     _write_json(out_dir / "hotlines.json", json.loads((DATA / "hotlines.json").read_text(encoding="utf-8")))
     return live
 
@@ -305,8 +361,11 @@ def main(argv: list[str] | None = None) -> int:
     for lvl in ("alert", "watch"):
         for code in sorted(levels.get(lvl, [])):
             print(f"  {lvl.upper()} {code}: {' | '.join(live['states'][code]['reasons'])}")
-    for s in [x for x in live["stories"] if x["sev"] > 0][:40]:
-        print(f"  sev{s['sev']} {'L' if s['local'] else 'F'} {','.join(s['states']) or '--':8} {'/'.join(s['cats']):22} {s['source'][:14]:14} {s['title'][:90]}")
+    print(f"  events: {len(live['events'])} from {sum(len(e['story_ids']) for e in live['events'])} incident stories")
+    for e in live["events"][:40]:
+        place = (e["place"] or {}).get("name", "")
+        print(f"  sev{e['sev']} x{e['n_outlets']} {','.join(e['states']) or '--':6} {place[:16]:16} {'/'.join(e['cats'][:2]):20} "
+              f"{events_mod.casualty_text(e['casualties'])[:28]:28} {e['title'][:80]}")
     ok = sum(1 for s in live["sources"] if s["status"] == "ok")
     return 0 if ok else 1
 

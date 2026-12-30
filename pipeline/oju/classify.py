@@ -30,7 +30,7 @@ def _rx(*words: str) -> re.Pattern:
 RULES: list[tuple[str, re.Pattern, int]] = [
     ("security", _rx(r"gunm[ae]n", r"bandits?\b", r"kidnap", r"abduct", r"insurgen", r"boko haram", r"iswap",
                      r"lakurawa", r"terroris", r"militia", r"jihadi", r"shot dead", r"ambush", r"cult(?:ists?)? clash",
-                     r"armed robber", r"suicide bomb", r"\bied\b", r"bomb(?:ing|ed|s)?\b", r"airstrike", r"herders?\b.{0,30}\b(?:attack|clash|kill)",
+                     r"armed robber", r"suicide bomb", r"\bied\b", r"bomb(?:ing|ed|s)?\b", r"airstrike", r"herd(?:ers?|smen|sman)\b.{0,30}\b(?:attack|clash|kill|invade|raid)", r"armed (?:men|herders|herdsmen|bandits|robbers|youths)\b",
                      r"massacre", r"beheaded", r"hostage"), 2),
     # "attack" alone is common in politics ("X attacks Y"), so it only counts
     # as security next to words about violence; see WEAK_SECURITY below.

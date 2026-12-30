@@ -72,7 +72,8 @@ def test_overpass_areas(gaz):
     names = {(a["n"], a["s"], a["k"]) for a in areas}
     assert ("Lekki", "LA", "suburb") in names and ("Wuse", "FC", "neighbourhood") in names
     assert ("Ikeja", "LA", "lga") in names and ("Ikeja", "LA", "suburb") not in names  # LGA outranks suburb
-    assert not any(a["n"] in ("Paris", "Too small") for a in areas)
+    assert not any(a["n"] == "Paris" for a in areas)
+    assert ("Too small", "FC", "village") in names
 
 
 # --- classifier --------------------------------------------------------------
@@ -244,6 +245,9 @@ class FakeNet:
         if "cloudflare.com" in url:
             assert kw["headers"]["Authorization"] == "Bearer t0k3n"
             return (FIX / "radar.json").read_bytes()
+        if "api.telegram.org" in url:
+            self.sent = getattr(self, "sent", []) + [kw["data"]]
+            return b'{"ok": true}'
         if "overpass" in url:
             if b"place" in (kw.get("data") or b""):
                 return (FIX / "overpass_areas.json").read_bytes()
@@ -281,3 +285,33 @@ def test_build_writes_nothing_secret(tmp_path):
     blob = (tmp_path / "live.json").read_text()
     assert "SECRETKEY123" not in blob
     assert live["sources"]
+
+
+def test_events_and_telegram_in_build(tmp_path):
+    (tmp_path / "states.geojson").write_text(json.dumps(BOUNDARIES))
+    env = {"OJU_SKIP_PLACES": "1", "TELEGRAM_BOT_TOKEN": "123:abc", "TELEGRAM_CHAT_ID": "@oju_test"}
+    first = build_mod.build(tmp_path, fetcher=FakeNet(), env=env, now=NOW)
+    status = {s["id"]: s for s in first["sources"]}
+    assert status["telegram"]["status"] == "skipped" and "first run" in status["telegram"]["note"]
+    assert first["events"] and first["alerted"]
+    assert all(e["n_outlets"] >= 1 and e["sev"] > 0 for e in first["events"])
+    market = [e for e in first["events"] if e["title"].startswith("Fire guts Lagos")]
+    assert len(market) == 1  # Punch RSS and the GDELT copy are one event
+
+    # A new incident appears on the next run and is sent exactly once.
+    (tmp_path / "live.json").write_text(json.dumps({**first, "stories": first["stories"]}))
+    class More(FakeNet):
+        def __call__(self, url, **kw):
+            if "dailytrust" in url:
+                return (b'<rss><channel><item><title>Bandits kill 6, abduct 20 in Kebbi village</title>'
+                        b'<link>https://dailytrust.com/kebbi-attack</link><pubDate>Wed, 30 Dec 2026 11:30:00 +0000</pubDate>'
+                        b'</item></channel></rss>')
+            return super().__call__(url, **kw)
+    net = More()
+    second = build_mod.build(tmp_path, fetcher=net, env=env, now=NOW)
+    status = {s["id"]: s for s in second["sources"]}
+    assert status["telegram"]["status"] == "ok" and status["telegram"]["count"] == 1, status["telegram"]
+    assert b"Kebbi" in net.sent[0] and b"123%3Aabc" not in net.sent[0]
+    (tmp_path / "live.json").write_text(json.dumps(second))
+    third = build_mod.build(tmp_path, fetcher=More(), env=env, now=NOW)
+    assert {s["id"]: s for s in third["sources"]}["telegram"]["count"] == 0

@@ -29,7 +29,8 @@ const app = {
 };
 
 function loadSettings() {
-  try { return { tomtomKey: '', dataSaver: false, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }; } catch { return { tomtomKey: '', dataSaver: false }; }
+  const base = { tomtomKey: '', dataSaver: false, watched: [], notify: false, seen: [] };
+  try { return { ...base, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }; } catch { return base; }
 }
 function saveSettings() {
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(app.settings)); } catch { /* private mode */ }
@@ -90,6 +91,51 @@ function storyCard(s) {
   return h('div', { class: 'card' }, a);
 }
 
+const CAS_WORD = { killed: 'killed', abducted: 'abducted', injured: 'injured', missing: 'missing' };
+
+function casualtyText(cas = {}) {
+  return Object.keys(CAS_WORD).filter((k) => cas[k]).map((k) => `${cas[k]} ${CAS_WORD[k]}`).join(', ');
+}
+
+// Events group stories about one incident. Older data files have no events,
+// so each incident story becomes its own event.
+function liveEvents() {
+  const live = app.live;
+  if (!live) return [];
+  if (Array.isArray(live.events)) return live.events;
+  return live.stories.filter((s) => s.sev > 0 && (s.local ?? true)).map((s) => ({
+    id: s.id, story_ids: [s.id], title: s.title, url: s.url, image: s.image, cats: s.cats, sev: s.sev, states: s.states,
+    place: null, casualties: {}, first_seen: s.published, last_seen: s.published,
+    outlets: [{ source: s.source, url: s.url, title: s.title, published: s.published }], n_outlets: 1,
+  }));
+}
+
+function eventCard(ev) {
+  const img = !app.settings.dataSaver && ev.image;
+  const cas = casualtyText(ev.casualties);
+  const where = [ev.place?.name, ...ev.states.map((c) => (c === 'FC' ? 'FCT' : app.byCode[c]?.name || c))].filter(Boolean);
+  const meta = h('div', { class: 'meta' },
+    h('span', { class: `sev sev-${ev.sev}`, title: `Severity ${ev.sev} of 3` }),
+    h('span', {}, timeAgo(ev.last_seen)),
+    where.length ? h('span', { class: 'tag' }, [...new Set(where)].join(', ')) : null,
+    h('span', { class: `tag${ev.n_outlets > 1 ? ' confirmed' : ''}`, title: 'Number of newsrooms reporting this' },
+      ev.n_outlets > 1 ? `${ev.n_outlets} outlets` : ev.outlets[0]?.source || '1 outlet'));
+  const head = h('a', { class: `story${img ? '' : ' noimg'}`, href: ev.url, target: '_blank', rel: 'noopener noreferrer' },
+    h('div', {}, cas ? h('div', { class: 'toll' }, cas) : null, h('div', { class: 't' }, ev.title), meta));
+  if (img) {
+    const im = h('img', { class: 'thumb', src: ev.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', decoding: 'async' });
+    im.addEventListener('error', () => { im.remove(); head.classList.add('noimg'); });
+    head.append(im);
+  }
+  const card = h('div', { class: 'card' }, head);
+  if (ev.n_outlets > 1) {
+    card.append(h('details', { class: 'outlets' }, h('summary', { class: 'tiny muted' }, 'Read it in each outlet'),
+      h('div', { class: 'stack section' }, ev.outlets.map((o) => h('a', { class: 'small', href: o.url, target: '_blank', rel: 'noopener noreferrer' },
+        `${o.source} · ${timeAgo(o.published)}: ${o.title}`)))));
+  }
+  return card;
+}
+
 function callButton(number, label = 'Call') {
   return h('a', { class: 'btn callbtn', href: telHref(number), 'aria-label': `${label} ${number}` }, svgIcon(ICONS.phone), label);
 }
@@ -140,23 +186,26 @@ function renderNow() {
   sec.append(list);
   panel.append(sec);
 
-  const isLocal = (s) => s.local ?? true;
-  const incidents = live.stories.filter((s) => s.sev > 0 && isLocal(s) && (!app.catFilter || s.cats.includes(app.catFilter)));
+  const all = liveEvents();
+  const incidents = all.filter((e) => !app.catFilter || e.cats.includes(app.catFilter));
   const cats = h('div', { class: 'row-wrap' },
     h('button', { class: 'chip small', type: 'button', 'aria-pressed': String(!app.catFilter), onclick: () => { app.catFilter = null; renderNow(); } }, 'All'),
     Object.entries(live.categories).map(([k, v]) => {
-      const n = live.stories.filter((s) => s.sev > 0 && isLocal(s) && s.cats.includes(k)).length;
+      const n = all.filter((e) => e.cats.includes(k)).length;
       return n ? h('button', { class: 'chip small', type: 'button', 'aria-pressed': String(app.catFilter === k), onclick: () => { app.catFilter = app.catFilter === k ? null : k; renderNow(); } }, `${v} ${n}`) : null;
     }));
   const feed = h('div', { class: 'stack' });
   const shown = app.showAllStories ? incidents : incidents.slice(0, 25);
-  shown.forEach((s) => feed.append(storyCard(s)));
-  if (!incidents.length) feed.append(h('div', { class: 'empty' }, 'No incident reports in the last 48 hours.'));
+  shown.forEach((e) => feed.append(eventCard(e)));
+  if (!incidents.length) feed.append(h('div', { class: 'empty' }, 'No incidents reported in the last 48 hours.'));
   if (incidents.length > shown.length) feed.append(h('button', { class: 'btn block', type: 'button', onclick: () => { app.showAllStories = true; renderNow(); } }, `Show ${incidents.length - shown.length} more`));
-  panel.append(h('div', { class: 'section' }, h('h3', {}, 'Latest incident reports'), cats, h('div', { class: 'section' }, feed)));
+  const nStories = all.reduce((a, e) => a + (e.story_ids?.length || 1), 0);
+  panel.append(h('div', { class: 'section' }, h('h3', {}, 'Latest incidents'),
+    h('p', { class: 'tiny faint' }, `${all.length} incidents from ${nStories} news reports. Stories about the same incident are grouped.`),
+    cats, h('div', { class: 'section' }, feed)));
 
   panel.append(h('div', { class: 'section' },
-    h('p', { class: 'tiny faint' }, 'Reports come from Nigerian newsrooms and the GDELT news index and are sorted by keyword rules. They can be late, duplicated or wrong. Tap a story to read it at the source.'),
+    h('p', { class: 'tiny faint' }, 'Reports come from Nigerian newsrooms and the GDELT news index and are sorted by keyword rules. Tolls are the highest number any outlet reported. They can be late or wrong, so tap through to read the source.'),
     sourcesLine()));
 }
 
@@ -209,6 +258,7 @@ function renderState(code) {
     h('div', { class: 'h-row' },
       h('div', {}, h('h2', {}, st.code === 'FC' ? 'Federal Capital Territory' : `${st.name} State`), h('div', { class: 'small muted' }, `Capital ${st.capital} · ${st.zone}`)),
       levelPill(box.level)),
+    h('div', { class: 'section actions' }, watchButton(code)),
   );
   if (box.reasons?.length) panel.append(h('div', { class: 'section stack' }, box.reasons.map((r) => h('div', { class: 'small' }, `• ${r}`))));
   else panel.append(h('p', { class: 'small muted' }, 'Nothing reported in the last 24 hours.'));
@@ -216,11 +266,11 @@ function renderState(code) {
   panel.append(h('div', { class: 'section' }, h('h3', {}, 'Weather now'), weatherBlock(box.weather)));
 
   const stories = (app.live?.stories || []).filter((s) => s.states.includes(code));
-  const incidents = stories.filter((s) => s.sev > 0);
+  const incidents = liveEvents().filter((e) => e.states.includes(code));
   const others = stories.filter((s) => s.sev === 0);
-  const feed = h('div', { class: 'stack' }, incidents.slice(0, 20).map(storyCard));
-  if (!incidents.length) feed.append(h('div', { class: 'empty' }, 'No incident reports in the last 48 hours.'));
-  panel.append(h('div', { class: 'section' }, h('h3', {}, 'Incident reports'), feed));
+  const feed = h('div', { class: 'stack' }, incidents.slice(0, 20).map(eventCard));
+  if (!incidents.length) feed.append(h('div', { class: 'empty' }, 'No incidents reported in the last 48 hours.'));
+  panel.append(h('div', { class: 'section' }, h('h3', {}, 'Incidents'), feed));
   if (others.length) panel.append(h('details', { class: 'section' }, h('summary', { class: 'muted' }, `Other news from ${st.name} (${others.length})`), h('div', { class: 'stack section' }, others.slice(0, 20).map(storyCard))));
 
   const disasters = (app.live?.disasters || []).filter((d) => d.state === code);
@@ -361,8 +411,11 @@ async function renderNear() {
 
   if (code) {
     panel.append(h('div', { class: 'section' }, h('h3', {}, 'Emergency numbers'), hotlineBlock(code)));
-    const local = (app.live?.stories || []).filter((s) => s.sev > 0 && s.states.includes(code)).slice(0, 8);
-    if (local.length) panel.append(h('div', { class: 'section stack' }, h('h3', {}, `Reports in ${stateName(code)}`), local.map(storyCard)));
+    const local = liveEvents().filter((e) => e.states.includes(code))
+      .map((e) => ({ e, d: e.place ? haversineKm(lat, lon, e.place.lat, e.place.lon) : null }))
+      .sort((a, b) => (a.d ?? 1e9) - (b.d ?? 1e9)).slice(0, 8);
+    if (local.length) panel.append(h('div', { class: 'section stack' }, h('h3', {}, `Incidents in ${stateName(code)}`),
+      local.map(({ e, d }) => { const c = eventCard(e); if (d != null) c.querySelector('.meta').append(h('span', { class: 'tag' }, `${formatKm(d)} away`)); return c; })));
   }
 }
 
@@ -547,10 +600,74 @@ function updateContactLayer() {
   })) : []);
 }
 
+
+// ---------------------------------------------------------------- watch list and notifications
+// Notifications here only work while Oju is open or in a background tab. A
+// static site has no server to wake a closed app, which is what the Telegram
+// channel is for.
+
+function watchButton(code) {
+  const on = app.settings.watched.includes(code);
+  return h('button', { class: `btn${on ? ' primary' : ''}`, type: 'button', 'aria-pressed': String(on), onclick: () => toggleWatch(code) },
+    on ? `Watching ${stateName(code)}` : `Watch ${stateName(code)}`);
+}
+
+async function toggleWatch(code) {
+  const list = new Set(app.settings.watched);
+  if (list.has(code)) list.delete(code); else list.add(code);
+  app.settings.watched = [...list];
+  if (list.has(code) && !app.settings.notify && 'Notification' in window && Notification.permission !== 'denied') {
+    const ok = await Notification.requestPermission();
+    app.settings.notify = ok === 'granted';
+  }
+  markSeen();
+  saveSettings();
+  toast(list.has(code) ? `Watching ${stateName(code)}.${app.settings.notify ? ' You will be notified while Oju is open.' : ''}` : `Stopped watching ${stateName(code)}.`);
+  if (app.selected) renderState(app.selected);
+}
+
+function markSeen() {
+  const ids = liveEvents().flatMap((e) => e.story_ids || [e.id]);
+  app.settings.seen = [...new Set([...app.settings.seen, ...ids])].slice(-1500);
+}
+
+async function checkWatched() {
+  const watched = new Set(app.settings.watched);
+  if (!watched.size) return;
+  const seen = new Set(app.settings.seen);
+  const fresh = liveEvents().filter((e) => e.sev >= 2 && e.states.some((c) => watched.has(c)) && !(e.story_ids || [e.id]).some((id) => seen.has(id)));
+  markSeen();
+  saveSettings();
+  if (!fresh.length || !app.settings.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
+  const reg = await navigator.serviceWorker?.getRegistration?.();
+  for (const e of fresh.slice(0, 3)) {
+    const title = `${e.place?.name ? `${e.place.name}, ` : ''}${stateName(e.states[0])}`;
+    const body = [casualtyText(e.casualties), e.title].filter(Boolean).join(' · ');
+    const opts = { body, tag: e.id, icon: 'icons/oju-192.png', data: { url: `./#${e.states[0]}` } };
+    try { if (reg) await reg.showNotification(title, opts); else new Notification(title, opts); } catch { /* blocked */ }
+  }
+}
+
+function alertsSection() {
+  const tg = app.config?.telegram_url;
+  const chips = h('div', { class: 'row-wrap' }, [...app.states].sort((a, b) => a.name.localeCompare(b.name)).map((st) => {
+    const on = app.settings.watched.includes(st.code);
+    return h('button', { class: 'chip small', type: 'button', 'aria-pressed': String(on), onclick: async (ev) => {
+      await toggleWatch(st.code); ev.target.setAttribute('aria-pressed', String(app.settings.watched.includes(st.code)));
+    } }, st.code === 'FC' ? 'FCT' : st.name);
+  }));
+  return h('div', { class: 'stack' },
+    tg ? h('a', { class: 'btn primary block', href: tg, target: '_blank', rel: 'noopener noreferrer' }, 'Join the Oju alerts channel on Telegram') : null,
+    h('p', { class: 'tiny faint' }, tg ? 'Telegram sends serious incidents to your phone even when Oju is closed. Search the channel for a state, like #Benue.' : 'A Telegram alerts channel is not connected yet.'),
+    h('div', { class: 'label small' }, 'States you watch'),
+    chips,
+    h('p', { class: 'tiny faint' }, 'Oju notifies you about new serious incidents in these states while it is open on your phone or in a browser tab.'));
+}
+
 // ---------------------------------------------------------------- layers, dialogs, freshness
 
 const LAYERS = [
-  { id: 'alerts', label: 'Alerts', sw: '#ef4b4b', layers: ['states-fill', 'bubbles', 'bubble-count'] },
+  { id: 'alerts', label: 'Alerts', sw: '#ef4b4b', layers: ['states-fill', 'bubbles', 'bubble-count', 'events'] },
   { id: 'disasters', label: 'Disasters', sw: '#4d9fff', layers: ['disasters'] },
   { id: 'fires', label: 'Fires', sw: '#ff8a3d', layers: ['fires'] },
   { id: 'traffic', label: 'Traffic', sw: '#f0a531' },
@@ -608,6 +725,7 @@ function openSettings(message) {
     h('div', { class: 'field' }, h('label', { for: 's-key' }, 'Traffic (TomTom key)'), key,
       h('span', { class: 'tiny faint' }, 'Free at developer.tomtom.com. The key is kept in this browser and sent only to TomTom with map tiles.')),
     h('label', { class: 'h-row small', for: 's-saver' }, h('span', {}, 'Data saver: hide news pictures'), saver),
+    h('details', { class: 'card', open: app.settings.watched.length ? null : true }, h('summary', {}, 'Alerts'), h('div', { class: 'section' }, alertsSection())),
     h('button', { class: 'btn primary', type: 'button', onclick: () => {
       app.settings.tomtomKey = key.value.trim();
       app.settings.dataSaver = saver.checked;
@@ -648,6 +766,9 @@ async function refresh() {
     updateFreshness();
     await app.map.setStates(app.states, live, app.boundaries);
     if (app.selected) app.map.select(app.selected);
+    app.map.setPoints('events', liveEvents().filter((e) => e.place).map((e) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [e.place.lon, e.place.lat] },
+      properties: { id: e.id, sev: e.sev, title: e.title, place: e.place.name, toll: casualtyText(e.casualties), n: e.n_outlets, state: e.states[0] || '' } })));
+    checkWatched();
     app.map.setPoints('fires', (live.fires || []).map(([lat, lon, state, when, frp]) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties: { state, when, frp } })));
     app.map.setPoints('disasters', (live.disasters || []).filter((d) => d.lat != null).map((d) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [d.lon, d.lat] }, properties: { name: d.name, level: d.level, url: d.url || '' } })));
   } catch (e) {
@@ -667,6 +788,9 @@ async function boot() {
       } else if (layer === 'contacts') {
         const c = app.vault.contacts?.find((x) => x.id === p.id);
         if (c) app.map.popup(coords, [h('div', { class: 'popup-title' }, c.name), h('div', { class: 'popup-sub' }, c.area?.label || ''), h('div', { class: 'actions section' }, c.phone ? callButton(c.phone) : null)]);
+      } else if (layer === 'events') {
+        app.map.popup(coords, [h('div', { class: 'popup-title' }, p.title), h('div', { class: 'popup-sub' }, [p.place, p.toll, p.n > 1 ? `${p.n} outlets` : null].filter(Boolean).join(' · ')),
+          p.state ? h('button', { class: 'btn section', type: 'button', onclick: () => selectState(p.state, { fly: false }) }, 'Open state') : null]);
       } else if (layer === 'disasters') {
         app.map.popup(coords, [h('div', { class: 'popup-title' }, p.name), h('div', { class: 'popup-sub' }, `GDACS ${p.level} alert`), p.url ? h('a', { href: p.url, target: '_blank', rel: 'noopener noreferrer' }, 'Report') : null]);
       } else if (layer === 'fires') {
@@ -692,11 +816,13 @@ async function boot() {
   renderNow();
   app.map.setVisible('fires', app.layers.fires);
 
-  const [states, boundaries, hotlines] = await Promise.all([
+  const [states, boundaries, hotlines, config] = await Promise.all([
     getJSON('data/states.json'),
     getJSON('data/states.geojson', { optional: true }),
     getJSON('data/hotlines.json', { optional: true }),
+    getJSON('data/config.json', { optional: true }),
   ]);
+  app.config = config || {};
   app.states = states;
   app.byCode = Object.fromEntries(states.map((s) => [s.code, s]));
   app.boundaries = boundaries;

@@ -231,7 +231,12 @@ area["ISO3166-1"="NG"][admin_level=2]->.ng;
 out center tags;"""
 
 # Lower is more important; used to keep one entry per name and state.
-AREA_RANK = {"city": 0, "lga": 1, "town": 2, "suburb": 3, "quarter": 4, "neighbourhood": 5}
+AREA_RANK = {"city": 0, "lga": 1, "town": 2, "suburb": 3, "quarter": 4, "neighbourhood": 5, "village": 6}
+
+VILLAGES_QUERY = """[out:json][timeout:300];
+area["ISO3166-1"="NG"][admin_level=2]->.ng;
+node["place"~"^(village|hamlet)$"]["name"](area.ng);
+out body qt;"""
 
 
 def parse_overpass_areas(body: bytes, locator: StateLocator) -> list[dict]:
@@ -244,6 +249,8 @@ def parse_overpass_areas(body: bytes, locator: StateLocator) -> list[dict]:
         if not name or len(name) > 60:
             continue
         kind = "lga" if el.get("type") == "relation" else tags.get("place")
+        if kind == "hamlet":
+            kind = "village"
         if kind not in AREA_RANK:
             continue
         lat = el.get("lat") or (el.get("center") or {}).get("lat")

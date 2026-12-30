@@ -1,6 +1,6 @@
 // Oju service worker: the app shell works offline, live data is always
 // fetched fresh first and falls back to the last copy when the network fails.
-const VERSION = 'oju-v1';
+const VERSION = 'oju-v2';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest', 'icons/oju.svg',
   'js/app.js', 'js/dom.js', 'js/geo.js', 'js/map.js', 'js/vault.js', 'js/contacts.js',
@@ -27,4 +27,13 @@ self.addEventListener('fetch', (e) => {
     return;
   }
   e.respondWith(caches.match(e.request, { ignoreSearch: true }).then((hit) => hit || fetch(e.request)));
+});
+
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const url = new URL(e.notification.data?.url || './', self.registration.scope).href;
+  e.waitUntil(self.clients.matchAll({ type: 'window' }).then((list) => {
+    for (const c of list) if ('focus' in c) { c.navigate(url); return c.focus(); }
+    return self.clients.openWindow(url);
+  }));
 });
