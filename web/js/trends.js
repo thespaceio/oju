@@ -79,7 +79,7 @@ export function coverageNote(summary) {
   const parts = [`Oju's own live record covers ${days} of the last 90 days`];
   if (filled) parts.push(`${filled} earlier days are filled in from the GDELT news index, which has fewer sources, so those weeks undercount`);
   if (missing) parts.push(`${missing} days are not filled in yet`);
-  return `${parts.join('; ')}. Rural areas are under-reported everywhere, so a quiet state is not proof it is safe.`;
+  return `${parts.join('; ')}. When one attack is reported many times with a rising toll, Oju counts it once at the highest figure, so treat totals as "at least", not an official count. Rural areas are under-reported everywhere, so a quiet state is not proof it is safe.`;
 }
 
 const SORTS = {

@@ -56,7 +56,11 @@ def _num(token: str) -> int | None:
 # Above this, a number is almost always a yearly or cumulative total
 # ("over 1,000 killed this year", "Lassa fever: 288 deaths"), not one incident.
 MAX_SINGLE_INCIDENT = 200
-CUMULATIVE = re.compile(r"\b(?:this year|so far|since (?:january|the start)|in \d{4}|records?|recorded|cumulative|total of|toll for)\b", re.I)
+CUMULATIVE = re.compile(r"\b(?:this year|so far|since (?:january|the start)|in \d{4}|records?|recorded|cumulative|total of|toll for|"
+                        r"in (?:\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve) (?:months|weeks|years)|annually|yearly)\b", re.I)
+# Reaction and follow-up headlines repeat a toll that was reported first elsewhere.
+REACTION = re.compile(r"\b(?:demands?|urges?|calls? for|condemns?|condoles?|mourns?|visits?|sends?|reacts?|questions?|"
+                      r"blames?|accuses?|cries out|buries|buried|burial|vows?|tasks?|appeals?|commiserates?|sympathi[sz]es?)\b", re.I)
 
 
 def casualties(text: str) -> dict[str, int]:

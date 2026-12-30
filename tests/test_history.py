@@ -56,7 +56,8 @@ def test_lga_finder_and_ranking():
     place = {"name": "Yelwata", "lat": 7.88, "lon": 8.45, "kind": "village"}
     recs = [history.record(ev(i, (NOW - timedelta(days=i)).isoformat(), killed=i, place=place), "live", find) for i in range(1, 4)]
     s = history.summarize(recs, ["BE"], {}, NOW)
-    assert s["states"]["BE"]["lgas"][0] == {"name": "Guma", "n": 3, "k": 6, "a": 0}
+    # rising tolls at one place within two weeks read as one incident (counting low rather than high)
+    assert s["states"]["BE"]["lgas"][0] == {"name": "Guma", "n": 1, "k": 3, "a": 0}
 
 
 def test_backfill_fills_days_and_stops_on_rate_limit():
@@ -123,11 +124,17 @@ def test_wp_backfill_collects_regroups_and_resumes():
     assert staging2 == staging
 
 
-def test_follow_up_with_same_toll_is_not_counted_twice():
-    place = {"name": "Bokkos", "lat": 9.3, "lon": 9.0, "kind": "lga"}
-    first = history.record(ev(1, "2026-12-10T08:00:00+00:00", states=("PL",), killed=52, place=place), "backfill")
-    follow = history.record(ev(2, "2026-12-16T08:00:00+00:00", states=("PL",), killed=52, place=place, story_ids=["s2"]), "backfill")
-    other = history.record(ev(3, "2026-12-16T09:00:00+00:00", states=("PL",), killed=4, place=place, story_ids=["s3"]), "backfill")
-    much_later = history.record(ev(4, "2026-12-29T08:00:00+00:00", states=("PL",), killed=52, place=place, story_ids=["s4"]), "backfill")
-    t = history.summarize([first, follow, other, much_later], ["PL"], {}, NOW)["states"]["PL"]["totals"]
-    assert t["n"] == 3 and t["k"] == 52 + 4 + 52
+def test_rising_toll_and_reactions_count_once():
+    place = {"name": "Gashish", "lat": 9.3, "lon": 8.9, "kind": "village"}
+    mk = lambda i, day, killed, title, sid: {**history.record(ev(i, f"2026-12-{day}T08:00:00+00:00", states=("PL",), killed=killed,
+                                                                  place=place, story_ids=[sid]), "backfill"), "title": title}
+    recs = [mk(1, 10, 60, "Gunmen kill 60 in Plateau villages", "a"),
+            mk(2, 12, 98, "Plateau killings: death toll rises to 98", "b"),
+            mk(3, 14, 98, "Plateau killings: Shettima visits victims' families", "c"),
+            mk(4, 16, 4, "Gunmen kill 4 in another Gashish attack", "d"),
+            history.record(ev(5, "2026-12-20T08:00:00+00:00", states=("PL",), killed=3), "backfill"),
+            history.record(ev(6, "2026-12-21T08:00:00+00:00", states=(), killed=56), "backfill")]
+    s = history.summarize(recs, ["PL"], {}, NOW)
+    t = s["states"]["PL"]["totals"]
+    assert t["k"] == 98 + 3 and t["n"] == 2  # the chain counts once at 98; the 4 is under its top; the placeless 3 counts
+    assert s["national"]["totals"]["k"] == 101  # the attack outside Nigeria (no state) is left out

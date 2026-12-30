@@ -148,31 +148,45 @@ def summarize(archive: list[dict], state_codes: list[str], meta: dict, now: date
     lgas: dict[str, dict[str, dict]] = {c: {} for c in state_codes}
     cats: dict[str, dict[str, int]] = {c: {} for c in state_codes}
     live_days = set()
-    # Follow-up stories ("victims buried", "governor visits") often come days
-    # later with the same toll. A record with the same state, place and toll as
-    # one in the previous two weeks is taken as a follow-up and not counted again.
-    recent: dict[tuple, str] = {}
+    # One massacre is often reported many times: first counts, then rising
+    # tolls, then reactions ("governor visits", "groups demand"). Records in the
+    # same state and place within two weeks form a chain; a chain counts as one
+    # incident, and its toll counts once, at its highest figure. Small tolls
+    # with no place are too common to chain, so only a place or a toll of 10 or
+    # more links records.
+    chains: dict[tuple, dict] = {}
     for r in sorted(archive, key=lambda r: r.get("t", "")):
         i = index.get(r.get("d"))
         if i is None or r.get("sev", 0) <= 0:
             continue
-        toll = r.get("cas") or {}
+        cas = {k: v for k, v in (r.get("cas") or {}).items() if v <= events_mod.MAX_SINGLE_INCIDENT}
+        killed, abducted = cas.get("killed", 0), cas.get("abducted", 0)
         spot = r.get("lga") or (r.get("place") or {}).get("name") or "-"
-        # Small tolls with no place are too common to tell apart, so only a
-        # known place or a large toll marks a follow-up.
-        if (toll.get("killed") or toll.get("abducted")) and (spot != "-" or max(toll.get("killed", 0), toll.get("abducted", 0)) >= 10):
-            marks = [(c, spot, toll.get("killed", 0), toll.get("abducted", 0)) for c in r.get("states", [])]
-            seen = [recent[m] for m in marks if m in recent]
-            if any((datetime.fromisoformat(r["d"]) - datetime.fromisoformat(d)).days <= 14 for d in seen):
-                continue
-            for m in marks:
-                recent[m] = r["d"]
+        reaction = bool(events_mod.REACTION.search(r.get("title", "")))
+        count_n = 1
+        if (killed or abducted) and r.get("states") and (spot != "-" or max(killed, abducted) >= 10):
+            day = datetime.fromisoformat(r["d"])
+            key = (r["states"][0], spot)
+            ch = chains.get(key)
+            if ch and (day - ch["last"]).days <= 14:
+                count_n = 0
+                add_k, add_a = max(0, killed - ch["k"]), max(0, abducted - ch["a"])
+                ch.update(k=max(ch["k"], killed), a=max(ch["a"], abducted), last=day)
+                killed, abducted = add_k, add_a
+            else:
+                chains[key] = {"k": killed, "a": abducted, "last": day}
+                if reaction:
+                    count_n = 1  # a reaction can be the only report of an incident
+        elif reaction and not (killed or abducted):
+            count_n = 0  # commentary with no incident detail
         if r.get("origin") == "live":
             live_days.add(r["d"])
-        cas = {k: v for k, v in (r.get("cas") or {}).items() if v <= events_mod.MAX_SINGLE_INCIDENT}
-        vals = {"n": 1, "s3": 1 if r["sev"] >= 3 else 0, "k": cas.get("killed", 0), "a": cas.get("abducted", 0)}
-        for k in keys:
-            nat[k][i] += vals[k]
+        vals = {"n": count_n, "s3": count_n if r["sev"] >= 3 else 0, "k": killed, "a": abducted}
+        if not count_n and not (killed or abducted):
+            continue
+        if r.get("states"):
+            for k in keys:
+                nat[k][i] += vals[k]  # national totals count only incidents placed in Nigeria
         for c in r.get("states", []):
             if c not in per:
                 continue
@@ -180,11 +194,11 @@ def summarize(archive: list[dict], state_codes: list[str], meta: dict, now: date
                 per[c][k][i] += vals[k]
             if r.get("lga"):
                 row = lgas[c].setdefault(r["lga"], {"name": r["lga"], "n": 0, "k": 0, "a": 0})
-                row["n"] += 1
+                row["n"] += vals["n"]
                 row["k"] += vals["k"]
                 row["a"] += vals["a"]
             for cat in r.get("cats", [])[:1]:
-                cats[c][cat] = cats[c].get(cat, 0) + 1
+                cats[c][cat] = cats[c].get(cat, 0) + vals["n"]
 
     def totals(series):
         n = series["n"]

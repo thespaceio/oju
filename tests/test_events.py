@@ -31,6 +31,7 @@ def story(gaz, title, source, hour, summary=""):
     ("Lassa fever: Nigeria records 288 deaths", {}),  # cumulative, not one incident
     ("Over 1,000 killed in Benue this year, says group", {}),
     ("In 2025 bandits killed farmers", {}),
+    ("Road Crashes Kill 72 In Taraba In 10 Months — FRSC", {}),
     ("Bandits kidnap scores in Zamfara", {}),
     ("Tanker explosion: death toll rises to 98", {"killed": 98}),
     ("12 passengers injured as bus crashes", {"injured": 12}),
