@@ -119,9 +119,11 @@ def backfill(archive: list[dict], meta: dict, *, fetcher, gaz, stop_words, place
         note = ""
         # Keep only what was published that Lagos day; GDELT dates are crawl times.
         stories = [s for s in stories if lagos_date(s["published"]) == d.isoformat() and not known.intersection([s["id"]])]
-        for ev in events_mod.cluster(stories, stop_words, place_of=place_of):
+        day_events = events_mod.cluster(stories, stop_words, place_of=place_of)
+        for ev in day_events:
             archive.append(record(ev, "backfill", lga_of))
             added += 1
+        print(f"    backfill {d}: {len(stories)} stories, {len(day_events)} incidents")
         done.add(d.isoformat())
     meta = {**meta, "backfilled": sorted(done)}
     archive.sort(key=lambda r: r["t"], reverse=True)

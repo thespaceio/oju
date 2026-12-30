@@ -389,6 +389,13 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  stories: {len(live['stories'])} ({incidents} incidents, "
           f"{sum(1 for s in live['stories'] if s['sev'] > 0 and s['states'])} placed on a state)")
     print(f"  areas for contacts: {live.get('areas_source')}")
+    summ = _load_json(args.out / "history" / "summary.json") or {}
+    if summ:
+        cov = summ.get("coverage", [])
+        print(f"  90 days: live {cov.count('live')}, filled {cov.count('backfill')}, missing {cov.count('none')}; "
+              f"national {summ['national']['totals']}")
+        top = sorted(summ["states"].items(), key=lambda kv: -kv[1]["totals"]["n"])[:6]
+        print("  most incidents:", ", ".join(f"{c} {v['totals']['n']} ({v['totals']['k']} killed)" for c, v in top))
     for d in live["disasters"][:15]:
         print(f"  gdacs {d['level']:6} {d['type']} {d['state'] or '--'} {d['name']} ({d['from']} to {d['to']})")
     for lvl in ("alert", "watch"):
