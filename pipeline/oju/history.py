@@ -20,7 +20,8 @@ from .http import FetchError
 LAGOS = timezone(timedelta(hours=1))
 KEEP_DAYS = 95
 WINDOW_DAYS = 90
-GDELT_GAP_S = 6.0  # GDELT asks for no more than one request every few seconds
+GDELT_GAP_S = 10.0  # GDELT asks for no more than one request every few seconds
+GDELT_COOLDOWN_S = 45.0  # after a 429, wait this long and try once more
 
 
 def lagos_date(iso: str) -> str:
@@ -98,15 +99,24 @@ def backfill(archive: list[dict], meta: dict, *, fetcher, gaz, stop_words, place
         if time.monotonic() - started > budget_s:
             note = "time budget used, continuing next run"
             break
-        if i:
-            sleep(GDELT_GAP_S)
+        sleep(GDELT_GAP_S if i else GDELT_GAP_S * 1.5)  # the live GDELT query ran just before
         day = datetime(d.year, d.month, d.day, tzinfo=LAGOS)
-        try:
-            body = fetcher(gdelt_day_url(query, day), timeout=40)
-            stories = news.parse_gdelt(body, gaz)
-        except (FetchError, ValueError) as e:
-            note = f"stopped at {d}: {e}"[:160]
+        body = None
+        for attempt in range(2):
+            try:
+                body = fetcher(gdelt_day_url(query, day), timeout=40)
+                stories = news.parse_gdelt(body, gaz)
+                break
+            except (FetchError, ValueError) as e:
+                body = None
+                note = f"stopped at {d}: {e}"[:160]
+                if attempt == 0 and ("429" in str(e) or "limit" in str(e).lower()):
+                    sleep(GDELT_COOLDOWN_S)
+                    continue
+                break
+        if body is None:
             break
+        note = ""
         # Keep only what was published that Lagos day; GDELT dates are crawl times.
         stories = [s for s in stories if lagos_date(s["published"]) == d.isoformat() and not known.intersection([s["id"]])]
         for ev in events_mod.cluster(stories, stop_words, place_of=place_of):

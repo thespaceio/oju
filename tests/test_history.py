@@ -68,7 +68,7 @@ def test_backfill_fills_days_and_stops_on_rate_limit():
         q = parse_qs(urlsplit(url).query)
         day = datetime.strptime(q["startdatetime"][0], "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc) + timedelta(hours=2)
         calls.append(day.date())
-        if len(calls) == 4:
+        if len(calls) in (4, 5):  # refused, and refused again after the cool-down
             raise FetchError("HTTP 429")
         seen = day.strftime("%Y%m%dT%H%M%SZ")
         return json.dumps({"articles": [
