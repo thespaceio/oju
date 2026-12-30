@@ -121,3 +121,13 @@ def test_wp_backfill_collects_regroups_and_resumes():
     staging2, meta2, _ = history.backfill_wp(staging, meta, fetcher=lambda *a, **k: (_ for _ in ()).throw(AssertionError("no fetch")),
                                              gaz=GAZ, config=config, now=NOW, sleep=lambda s: None)
     assert staging2 == staging
+
+
+def test_follow_up_with_same_toll_is_not_counted_twice():
+    place = {"name": "Bokkos", "lat": 9.3, "lon": 9.0, "kind": "lga"}
+    first = history.record(ev(1, "2026-12-10T08:00:00+00:00", states=("PL",), killed=52, place=place), "backfill")
+    follow = history.record(ev(2, "2026-12-16T08:00:00+00:00", states=("PL",), killed=52, place=place, story_ids=["s2"]), "backfill")
+    other = history.record(ev(3, "2026-12-16T09:00:00+00:00", states=("PL",), killed=4, place=place, story_ids=["s3"]), "backfill")
+    much_later = history.record(ev(4, "2026-12-29T08:00:00+00:00", states=("PL",), killed=52, place=place, story_ids=["s4"]), "backfill")
+    t = history.summarize([first, follow, other, much_later], ["PL"], {}, NOW)["states"]["PL"]["totals"]
+    assert t["n"] == 3 and t["k"] == 52 + 4 + 52
