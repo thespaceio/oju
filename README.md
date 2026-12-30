@@ -29,6 +29,15 @@ Four newsrooms reporting one attack count as one incident. Stories are grouped w
 
 Incidents are pinned to the most specific place the story names inside its state: a village, a neighbourhood, a town or an LGA from OpenStreetMap. When none is named, the incident stays at state level.
 
+## The last 90 days
+
+Every incident Oju groups is kept in a 90-day record that carries over from run to run (`pipeline/oju/history.py`). Days before Oju started are filled in from the GDELT news index, one day per request and a few days each run so the shared service isn't strained. Those filled-in days come from fewer sources, so they show in a lighter shade and undercount. Each state shows incidents per week, incidents with deaths or kidnappings, reported killed and abducted, the change over the last 30 days against the 30 before, and the most affected local government areas, found by placing each incident inside the [geoBoundaries](https://www.geoboundaries.org/) LGA outlines. The **90 days** tab compares all 37 states.
+
+## Danger zones, SOS and "I'm safe"
+
+* A serious incident pinned to a place draws a zone on the map (2 to 8 km depending on how precise the place is) that fades over 12 hours, or 24 for incidents with deaths or kidnappings. If you are inside one, Near me says so.
+* **SOS** is in the top bar on every screen. It offers 112 first, then a message with your location that opens in WhatsApp or SMS for each emergency contact, or in the share sheet for a group. **I'm safe** does the same with a calmer message. You mark emergency contacts in your encrypted contacts; Oju never sends anything itself.
+
 ## Alerts
 
 * **Telegram channel.** Every run posts new serious incidents (severity 2 or 3) to a Telegram channel, at most eight per run and never the same incident twice. Each message carries state and category hashtags such as `#Benue #Security`, so people can search for their state.

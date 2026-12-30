@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import events as events_mod
-from . import news, sources, telegram
+from . import history, news, sources, telegram
 from .classify import CATEGORIES, classify
 from .gazetteer import DATA, Gazetteer, PlaceFinder, state_stop_words
 from .geo import StateLocator
@@ -158,6 +158,32 @@ def summarize_states(gaz: Gazetteer, events: list[dict], weather: dict, fires: l
         box["reasons"] = reasons
         box["weather"] = w or None
     return out
+
+
+def update_history(out_dir: Path, events: list[dict], env: dict, fetcher: Fetcher, gaz: Gazetteer, stop, place_of,
+                   lga_of, now: datetime) -> SourceStatus:
+    st = SourceStatus("history", "90-day incident record", "https://api.gdeltproject.org/api/v2/doc/doc")
+    hdir = out_dir / "history"
+    archive, meta = history.load(hdir / "archive.json")
+    prev_url = env.get("OJU_PREVIOUS_URL", "")
+    if not archive and prev_url.endswith("live.json"):
+        try:
+            data = json.loads(fetcher(prev_url[: -len("live.json")] + "history/archive.json", timeout=30))
+            archive, meta = data.get("events", []), data.get("meta", {})
+        except Exception:  # noqa: BLE001 - first run, nothing published yet
+            pass
+    archive = history.merge(archive, events, now, lga_of)
+    meta.setdefault("live_since", now.astimezone(history.LAGOS).date().isoformat())
+    note = ""
+    if env.get("OJU_BACKFILL", "1") != "0":
+        query = json.loads((DATA / "feeds.json").read_text(encoding="utf-8"))["gdelt"]["query"]
+        archive, meta, note = history.backfill(
+            archive, meta, fetcher=fetcher, gaz=gaz, stop_words=stop, place_of=place_of, query=query, now=now,
+            budget_s=float(env.get("OJU_BACKFILL_SECONDS", "420")), lga_of=lga_of,
+            sleep=time.sleep if fetcher is fetch else (lambda _s: None))
+    _write_json(hdir / "archive.json", {"meta": meta, "events": archive})
+    _write_json(hdir / "summary.json", history.summarize(archive, [s.code for s in gaz.states], meta, now))
+    return st.ok(len(archive), note)
 
 
 def send_alerts(events: list[dict], previous, env: dict, fetcher: Fetcher, gaz: Gazetteer, now: datetime):
@@ -306,7 +332,14 @@ def build(out_dir: Path, fetcher: Fetcher = fetch, env: dict | None = None, now:
     villages = _load_json(out_dir / "places" / "villages.json") or []
     place_rows = (osm_areas or gaz.lga_index(locator)) + [{"n": v[0], "s": v[1], "lat": v[2], "lon": v[3], "k": "village"} for v in villages]
     finder = PlaceFinder(place_rows, gaz)
-    events = events_mod.cluster(stories, state_stop_words(gaz), place_of=finder.find)
+    stop = state_stop_words(gaz)
+    events = events_mod.cluster(stories, stop, place_of=finder.find)
+    lga_of = history.lga_finder(_load_json(out_dir / "lgas.geojson"))
+    if lga_of:
+        for ev in events:
+            if ev.get("place"):
+                ev["lga"] = lga_of(ev["place"]["lat"], ev["place"]["lon"])
+    statuses.append(update_history(out_dir, events, env, fetcher, gaz, stop, finder.find, lga_of, now))
 
     alert_status, alerted = send_alerts(events, previous, env, fetcher, gaz, now)
     statuses.append(alert_status)

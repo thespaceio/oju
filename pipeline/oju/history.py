@@ -1,0 +1,187 @@
+"""The 90-day record: every incident Oju has seen, kept across runs.
+
+Live runs add the incidents they group. On first use, and a few days at a time
+after that, the past is filled in from the GDELT news index, one day per
+request. Those filled-in days come from fewer sources than live days, so they
+are marked and the app says so.
+"""
+from __future__ import annotations
+
+import json
+import time
+import urllib.parse
+from datetime import datetime, timedelta, timezone
+
+from . import events as events_mod
+from . import news
+from .geo import StateLocator
+from .http import FetchError
+
+LAGOS = timezone(timedelta(hours=1))
+KEEP_DAYS = 95
+WINDOW_DAYS = 90
+GDELT_GAP_S = 6.0  # GDELT asks for no more than one request every few seconds
+
+
+def lagos_date(iso: str) -> str:
+    return datetime.fromisoformat(iso).astimezone(LAGOS).date().isoformat()
+
+
+def record(ev: dict, origin: str, lga_of=None) -> dict:
+    place = ev.get("place")
+    rec = {
+        "id": ev["id"],
+        "story_ids": ev.get("story_ids", [])[:12],
+        "d": lagos_date(ev["first_seen"]),
+        "t": ev["first_seen"],
+        "title": ev["title"][:200],
+        "url": ev["url"],
+        "n": ev.get("n_outlets", 1),
+        "states": ev["states"],
+        "place": {k: place[k] for k in ("name", "lat", "lon", "kind") if k in place} if place else None,
+        "lga": None,
+        "cats": ev["cats"][:2],
+        "sev": ev["sev"],
+        "cas": ev.get("casualties") or {},
+        "origin": origin,
+    }
+    if lga_of and place:
+        rec["lga"] = lga_of(place["lat"], place["lon"])
+    return rec
+
+
+def lga_finder(lgas_geojson: dict | None):
+    """Returns f(lat, lon) -> "Name" using LGA outlines, or None without them."""
+    if not lgas_geojson or not lgas_geojson.get("features"):
+        return None
+    shaped = {"features": [{"properties": {"code": f["properties"]["name"]}, "geometry": f["geometry"]}
+                           for f in lgas_geojson["features"] if f.get("properties", {}).get("name")]}
+    loc = StateLocator([], shaped)
+    return lambda lat, lon: loc.locate(lat, lon)
+
+
+def merge(archive: list[dict], live_events: list[dict], now: datetime, lga_of=None) -> list[dict]:
+    """Current events replace their earlier versions (matched by shared story ids)."""
+    fresh = [record(e, "live", lga_of) for e in live_events]
+    taken = {sid for r in fresh for sid in r["story_ids"]}
+    cutoff = (now.astimezone(LAGOS) - timedelta(days=KEEP_DAYS)).date().isoformat()
+    kept = [r for r in archive if r.get("d", "") >= cutoff and not taken.intersection(r.get("story_ids", []))]
+    if lga_of:
+        for r in kept:
+            if r.get("place") and not r.get("lga"):
+                r["lga"] = lga_of(r["place"]["lat"], r["place"]["lon"])
+    out = kept + fresh
+    out.sort(key=lambda r: r["t"], reverse=True)
+    return out
+
+
+def gdelt_day_url(query: str, day: datetime) -> str:
+    start = day.astimezone(timezone.utc)
+    end = start + timedelta(days=1)
+    params = {"query": query, "mode": "artlist", "format": "json", "maxrecords": "250", "sort": "datedesc",
+              "startdatetime": start.strftime("%Y%m%d%H%M%S"), "enddatetime": end.strftime("%Y%m%d%H%M%S")}
+    return "https://api.gdeltproject.org/api/v2/doc/doc?" + urllib.parse.urlencode(params)
+
+
+def backfill(archive: list[dict], meta: dict, *, fetcher, gaz, stop_words, place_of, query: str, now: datetime,
+             budget_s: float = 420.0, sleep=time.sleep, lga_of=None) -> tuple[list[dict], dict, str]:
+    """Fill missing past days from GDELT, newest first, until the time budget runs out."""
+    done = set(meta.get("backfilled", []))
+    today = now.astimezone(LAGOS).date()
+    wanted = [(today - timedelta(days=i)) for i in range(1, WINDOW_DAYS + 1)]
+    todo = [d for d in wanted if d.isoformat() not in done]
+    known = {sid for r in archive for sid in r.get("story_ids", [])}
+    started = time.monotonic()
+    note = ""
+    added = 0
+    for i, d in enumerate(todo):
+        if time.monotonic() - started > budget_s:
+            note = "time budget used, continuing next run"
+            break
+        if i:
+            sleep(GDELT_GAP_S)
+        day = datetime(d.year, d.month, d.day, tzinfo=LAGOS)
+        try:
+            body = fetcher(gdelt_day_url(query, day), timeout=40)
+            stories = news.parse_gdelt(body, gaz)
+        except (FetchError, ValueError) as e:
+            note = f"stopped at {d}: {e}"[:160]
+            break
+        # Keep only what was published that Lagos day; GDELT dates are crawl times.
+        stories = [s for s in stories if lagos_date(s["published"]) == d.isoformat() and not known.intersection([s["id"]])]
+        for ev in events_mod.cluster(stories, stop_words, place_of=place_of):
+            archive.append(record(ev, "backfill", lga_of))
+            added += 1
+        done.add(d.isoformat())
+    meta = {**meta, "backfilled": sorted(done)}
+    archive.sort(key=lambda r: r["t"], reverse=True)
+    remaining = len([d for d in wanted if d.isoformat() not in done])
+    return archive, meta, note or (f"added {added} incidents; {remaining} days left" if remaining else f"added {added} incidents; complete")
+
+
+def summarize(archive: list[dict], state_codes: list[str], meta: dict, now: datetime) -> dict:
+    """Daily counts per state for the last 90 days, plus totals and the 30-day change."""
+    today = now.astimezone(LAGOS).date()
+    dates = [(today - timedelta(days=i)).isoformat() for i in range(WINDOW_DAYS - 1, -1, -1)]
+    index = {d: i for i, d in enumerate(dates)}
+    keys = ("n", "s3", "k", "a")
+
+    def blank():
+        return {k: [0] * len(dates) for k in keys}
+
+    per = {c: blank() for c in state_codes}
+    nat = blank()
+    lgas: dict[str, dict[str, dict]] = {c: {} for c in state_codes}
+    cats: dict[str, dict[str, int]] = {c: {} for c in state_codes}
+    live_days = set()
+    for r in archive:
+        i = index.get(r.get("d"))
+        if i is None or r.get("sev", 0) <= 0:
+            continue
+        if r.get("origin") == "live":
+            live_days.add(r["d"])
+        cas = r.get("cas") or {}
+        vals = {"n": 1, "s3": 1 if r["sev"] >= 3 else 0, "k": cas.get("killed", 0), "a": cas.get("abducted", 0)}
+        for k in keys:
+            nat[k][i] += vals[k]
+        for c in r.get("states", []):
+            if c not in per:
+                continue
+            for k in keys:
+                per[c][k][i] += vals[k]
+            if r.get("lga"):
+                row = lgas[c].setdefault(r["lga"], {"name": r["lga"], "n": 0, "k": 0, "a": 0})
+                row["n"] += 1
+                row["k"] += vals["k"]
+                row["a"] += vals["a"]
+            for cat in r.get("cats", [])[:1]:
+                cats[c][cat] = cats[c].get(cat, 0) + 1
+
+    def totals(series):
+        n = series["n"]
+        last30, prev30 = sum(n[-30:]), sum(n[-60:-30])
+        change = None if prev30 == 0 else round(100 * (last30 - prev30) / prev30)
+        return {"n": sum(n), "s3": sum(series["s3"]), "k": sum(series["k"]), "a": sum(series["a"]),
+                "last30": last30, "prev30": prev30, "change30": change}
+
+    backfilled = set(meta.get("backfilled", []))
+    coverage = ["live" if d in live_days else ("backfill" if d in backfilled else "none") for d in dates]
+    return {
+        "generated_at": now.isoformat(timespec="seconds"),
+        "dates": dates,
+        "coverage": coverage,
+        "national": {**nat, "totals": totals(nat)},
+        "states": {c: {**per[c], "totals": totals(per[c]),
+                       "lgas": sorted(lgas[c].values(), key=lambda r: (-r["n"], -r["k"]))[:8],
+                       "cats": dict(sorted(cats[c].items(), key=lambda kv: -kv[1]))}
+                   for c in state_codes},
+        "live_since": meta.get("live_since"),
+    }
+
+
+def load(path) -> tuple[list, dict]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data.get("events", []), data.get("meta", {})
+    except (OSError, ValueError):
+        return [], {}

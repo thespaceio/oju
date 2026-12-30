@@ -3,6 +3,7 @@ import { haversineKm, locateState, nearestStates } from './geo.js';
 import { OjuMap } from './map.js';
 import { Vault } from './vault.js';
 import { AreaIndex, parseVCards, contactPickerSupported, pickContacts } from './contacts.js';
+import { weekly, weeklyChart, changeText, statsRow, chartLegend, coverageNote, stateTable } from './trends.js';
 
 const $ = (id) => document.getElementById(id);
 const LEVEL_TEXT = { alert: 'Alert', watch: 'Watch', calm: 'Calm' };
@@ -23,6 +24,8 @@ const app = {
   selected: null,
   catFilter: null,
   showAllStories: false,
+  summary: null,
+  trendSort: 'n',
   layers: { alerts: true, fires: false, disasters: true, traffic: false, services: true, contacts: true },
   settings: loadSettings(),
   vault: new Vault(),
@@ -63,6 +66,7 @@ function showTab(name, { open = true } = {}) {
   app.tab = name;
   if (open && ($('sheet').dataset.size || 'peek') === 'peek') setSheet('half');
   if (name === 'near') renderNear();
+  if (name === 'trends') renderTrends();
   if (name === 'private') renderPrivate();
 }
 
@@ -264,6 +268,7 @@ function renderState(code) {
   else panel.append(h('p', { class: 'small muted' }, 'Nothing reported in the last 24 hours.'));
 
   panel.append(h('div', { class: 'section' }, h('h3', {}, 'Weather now'), weatherBlock(box.weather)));
+  panel.append(stateHistoryBlock(code));
 
   const stories = (app.live?.stories || []).filter((s) => s.states.includes(code));
   const incidents = liveEvents().filter((e) => e.states.includes(code));
@@ -334,6 +339,7 @@ const ROUGH_M = 3000; // worse than this means the browser guessed from the netw
 const MANUAL_KEY = 'oju.manual-location.v1';
 
 async function setMe({ lat, lon, accuracy = null, manual = false, label = '' }) {
+  document.getElementById('toast').classList.remove('show');
   const where = locateState(lat, lon, app.states, app.boundaries);
   app.me = { lat, lon, accuracy, manual, label, code: where.code, exact: where.exact, at: Date.now() };
   app.map.setPoints('me', [{ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties: {} }]);
@@ -390,7 +396,7 @@ async function chooseArea() {
   h('label', { class: 'h-row small', for: 'me-remember' }, h('span', {}, 'Remember on this phone'), remember),
   err,
   h('button', { class: 'btn primary', type: 'submit' }, 'Use this area')));
-  setTimeout(() => input.focus(), 50);
+  input.focus();
 }
 
 function placeRow({ kind, name, lat, lon, phone, d }) {
@@ -405,7 +411,7 @@ function placeRow({ kind, name, lat, lon, phone, d }) {
 function contactRow(c, d) {
   return h('div', { class: 'card place' },
     h('span', { class: 'ico contact', 'aria-hidden': 'true' }, (c.name || '?').slice(0, 1).toUpperCase()),
-    h('div', {}, h('div', { class: 'label' }, c.name), h('div', { class: 'tiny muted' }, [c.area?.label, d != null ? formatKm(d) : null].filter(Boolean).join(' · '))),
+    h('div', {}, h('div', { class: 'label' }, c.name, c.sos ? h('span', { class: 'tag confirmed', style: { 'margin-left': '6px' } }, 'SOS') : null), h('div', { class: 'tiny muted' }, [c.area?.label, d != null ? formatKm(d) : null].filter(Boolean).join(' · '))),
     h('div', { class: 'actions' },
       c.phone ? h('a', { class: 'btn callbtn', href: telHref(c.phone), 'aria-label': `Call ${c.name}` }, svgIcon(ICONS.phone)) : null,
       c.phone && whatsappHref(c.phone) ? h('a', { class: 'btn', href: whatsappHref(c.phone), target: '_blank', rel: 'noopener noreferrer', 'aria-label': `WhatsApp ${c.name}` }, svgIcon(ICONS.chat)) : null));
@@ -430,6 +436,15 @@ async function renderNear() {
   panel.append(h('div', { class: 'h-row' },
     h('div', {}, h('h2', {}, code ? `You are in ${stateName(code)}` : 'You seem to be outside Nigeria'), h('div', { class: 'tiny muted' }, app.me.manual ? `Set by you: ${app.me.label}` : `Located ${timeAgo(new Date(app.me.at).toISOString())}${app.me.accuracy ? ` · within about ${formatKm(app.me.accuracy / 1000)}` : ''} · ${app.me.lat.toFixed(4)}, ${app.me.lon.toFixed(4)}${app.me.exact ? '' : ' · state is approximate until boundaries load'}`)),
     box ? levelPill(box.level) : null));
+  for (const z of zonesNearMe().slice(0, 2)) {
+    panel.append(h('div', { class: 'danger section' },
+      h('b', {}, `${z.d < 1 ? 'Less than 1 km' : `About ${formatKm(z.d)}`} from a reported incident`),
+      h('div', { class: 'small' }, `${z.e.title} · ${z.e.place.name} · reported ${timeAgo(z.e.last_seen)}`),
+      h('div', { class: 'small muted' }, 'Locations in news reports are approximate. If you are in danger, call 112.')));
+  }
+  panel.append(h('div', { class: 'section actions row-wrap' },
+    h('button', { class: 'btn danger', type: 'button', onclick: () => openSos('sos') }, 'SOS'),
+    h('button', { class: 'btn', type: 'button', onclick: () => openSos('safe') }, "Send \"I'm safe\"")));
   const rough = !app.me.manual && app.me.accuracy > ROUGH_M;
   if (rough) {
     panel.append(h('div', { class: 'notice section' },
@@ -474,6 +489,156 @@ async function renderNear() {
   }
 }
 
+
+// ---------------------------------------------------------------- 90 days
+
+function stateHistoryBlock(code) {
+  const sec = h('div', { class: 'section' }, h('h3', {}, 'Last 90 days'));
+  const s = app.summary?.states?.[code];
+  if (!s) { sec.append(h('p', { class: 'small muted' }, 'The 90-day record is still being built.')); return sec; }
+  sec.append(statsRow(s.totals), h('p', { class: 'small' }, changeText(s.totals)),
+    weeklyChart(weekly(s, app.summary.dates, app.summary.coverage)), chartLegend());
+  if (s.lgas?.length) {
+    sec.append(h('div', { class: 'section' }, h('div', { class: 'label small' }, 'Most affected local government areas'),
+      s.lgas.slice(0, 6).map((l) => h('div', { class: 'lga-row' }, h('span', {}, l.name),
+        h('span', { class: 'muted' }, [`${l.n} incident${l.n > 1 ? 's' : ''}`, l.k ? `${l.k} killed` : null, l.a ? `${l.a} abducted` : null].filter(Boolean).join(' · '))))));
+  }
+  const cats = Object.entries(s.cats || {}).slice(0, 4);
+  if (cats.length) sec.append(h('div', { class: 'section row-wrap' }, cats.map(([c, n]) => h('span', { class: 'tag' }, `${app.live?.categories?.[c] || c} ${n}`))));
+  sec.append(h('p', { class: 'tiny faint' }, coverageNote(app.summary)),
+    h('button', { class: 'btn block', type: 'button', onclick: () => showTab('trends') }, 'Compare with other states'));
+  return sec;
+}
+
+function renderTrends() {
+  const panel = clear($('panel-trends'));
+  const sm = app.summary;
+  if (!sm) { panel.append(h('div', { class: 'empty' }, 'The 90-day record is still being built. Check back after the next update.')); return; }
+  const t = sm.national.totals;
+  panel.append(
+    h('h2', {}, 'Nigeria, last 90 days'),
+    h('p', { class: 'small muted' }, changeText(t)),
+    statsRow(t),
+    weeklyChart(weekly(sm.national, sm.dates, sm.coverage), { height: 140 }),
+    chartLegend(),
+    h('div', { class: 'section' }, h('h3', {}, 'Compare states'),
+      h('p', { class: 'tiny faint' }, 'Tap a column to sort, tap a state to open it. Change compares the last 30 days with the 30 before.'),
+      stateTable(sm, app.states, { sort: app.trendSort, onSort: (k) => { app.trendSort = k; renderTrends(); }, onPick: (c) => selectState(c) })),
+    h('p', { class: 'tiny faint section' }, coverageNote(sm), ' Counts are of incidents reported in the news, grouped so one event counts once; tolls are the highest number reported.'));
+}
+
+// ---------------------------------------------------------------- danger zones
+
+const ZONE_KM = { village: 3, neighbourhood: 2, quarter: 2, suburb: 3, town: 5, city: 6, lga: 8 };
+
+function activeZones(now = Date.now()) {
+  return liveEvents().filter((e) => e.place && e.sev >= 2).map((e) => {
+    const ageH = (now - Date.parse(e.last_seen)) / 3.6e6;
+    const ttl = e.sev >= 3 ? 24 : 12;
+    return { e, km: ZONE_KM[e.place.kind] || 4, ageH, strength: Math.max(0, 1 - ageH / ttl) };
+  }).filter((z) => z.strength > 0.05);
+}
+
+function circle(lat, lon, km, steps = 48) {
+  const pts = [];
+  for (let i = 0; i <= steps; i++) {
+    const a = (i / steps) * 2 * Math.PI;
+    const dLat = (km / 111.32) * Math.cos(a);
+    const dLon = (km / (111.32 * Math.cos((lat * Math.PI) / 180))) * Math.sin(a);
+    pts.push([lon + dLon, lat + dLat]);
+  }
+  return pts;
+}
+
+function updateZones() {
+  app.zones = activeZones();
+  app.map.setPoints('zones', app.zones.map((z) => ({
+    type: 'Feature', geometry: { type: 'Polygon', coordinates: [circle(z.e.place.lat, z.e.place.lon, z.km)] },
+    properties: { sev: z.e.sev, strength: Number(z.strength.toFixed(2)), title: z.e.title },
+  })));
+}
+
+function zonesNearMe() {
+  if (!app.me) return [];
+  return (app.zones || []).map((z) => ({ ...z, d: haversineKm(app.me.lat, app.me.lon, z.e.place.lat, z.e.place.lon) }))
+    .filter((z) => z.d <= z.km + 2).sort((a, b) => a.d - b.d);
+}
+
+// ---------------------------------------------------------------- SOS and I'm safe
+
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+
+function smsHref(numbers, body) {
+  const to = numbers.map((n) => String(n).replace(/[^\d+]/g, '')).join(',');
+  return `sms:${to}${isIOS ? '&' : '?'}body=${encodeURIComponent(body)}`;
+}
+
+function quickFix() {
+  if (app.me && (app.me.manual || Date.now() - app.me.at < 10 * 60 * 1000)) return Promise.resolve(app.me);
+  if (!('geolocation' in navigator)) return Promise.resolve(app.me || null);
+  return new Promise((resolve) => {
+    navigator.geolocation.getCurrentPosition((p) => resolve({ lat: p.coords.latitude, lon: p.coords.longitude, accuracy: p.coords.accuracy }),
+      () => resolve(app.me || null), { enableHighAccuracy: true, timeout: 8000, maximumAge: 120000 });
+  });
+}
+
+function placeWords(loc) {
+  if (!loc) return '';
+  if (loc.label) return loc.label;
+  const where = locateState(loc.lat, loc.lon, app.states, app.boundaries);
+  return where.code ? stateName(where.code) : '';
+}
+
+async function openSos(mode = 'sos') {
+  const sos = mode === 'sos';
+  const body = h('div', { class: 'stack' });
+  openDialog(sos ? 'SOS' : "Tell people you're safe", body);
+  if (sos) body.append(h('a', { class: 'btn block big-call sos-call', href: 'tel:112' }, svgIcon(ICONS.phone), 'Call 112'));
+  body.append(h('p', { class: 'small muted' }, 'Getting your location…'));
+  const loc = await quickFix();
+  body.lastChild.remove();
+  const time = new Date().toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' });
+  const link = loc ? `https://maps.google.com/?q=${loc.lat.toFixed(5)},${loc.lon.toFixed(5)}` : '';
+  const area = placeWords(loc);
+  const acc = loc?.accuracy ? ` (accurate to about ${formatKm(loc.accuracy / 1000)})` : loc?.manual ? ' (the area I set, not GPS)' : '';
+  const text = sos
+    ? `SOS. I need help.${link ? ` My location: ${link}${acc}.` : area ? ` I am around ${area}.` : ''} ${time}. Please call me or send help. (Sent with Oju)`
+    : `I'm safe.${area ? ` I'm around ${area}.` : ''} ${time}.${link ? ` My location: ${link}` : ''} (Sent with Oju)`;
+  const msg = h('textarea', { id: 'sos-text', 'aria-label': 'Message' });
+  msg.value = text;
+  body.append(h('div', { class: 'field' }, h('label', { for: 'sos-text' }, 'Message, you can edit it'), msg));
+  if (!loc) body.append(h('div', { class: 'notice' }, 'Oju could not get your location, so the message has none. Add where you are before sending.'));
+
+  const actions = h('div', { class: 'stack' });
+  body.append(actions);
+  if (navigator.share) {
+    actions.append(h('button', { class: 'btn block', type: 'button', onclick: () => navigator.share({ text: msg.value }).catch(() => {}) }, 'Share to WhatsApp, a group or any app'));
+  }
+  const v = app.vault;
+  if (!v.exists) {
+    actions.append(h('p', { class: 'small muted' }, 'Add your emergency contacts in the Contacts tab and Oju will list them here.'));
+  } else if (!v.unlocked) {
+    actions.append(h('button', { class: 'btn block', type: 'button', onclick: () => { $('dialog').close(); showTab('private'); } }, 'Unlock contacts to send to your emergency contacts'));
+  } else {
+    const people = v.contacts.filter((c) => c.sos && c.phone);
+    if (!people.length) {
+      actions.append(h('p', { class: 'small muted' }, 'None of your contacts is marked as an emergency contact yet. Open a contact and tick "Emergency contact".'));
+    } else {
+      actions.append(h('a', { class: 'btn primary block', href: smsHref(people.map((c) => c.phone), text), onclick: (e) => { e.currentTarget.href = smsHref(people.map((c) => c.phone), msg.value); } },
+        `Text all ${people.length} emergency contact${people.length > 1 ? 's' : ''} by SMS`));
+      for (const c of people) {
+        const wa = whatsappHref(c.phone);
+        actions.append(h('div', { class: 'card call' }, h('span', { class: 'label' }, c.name),
+          h('div', { class: 'actions' },
+            wa ? h('a', { class: 'btn', href: wa, target: '_blank', rel: 'noopener noreferrer', onclick: (e) => { e.currentTarget.href = `${wa}?text=${encodeURIComponent(msg.value)}`; } }, svgIcon(ICONS.chat), 'WhatsApp') : null,
+            h('a', { class: 'btn', href: smsHref([c.phone], text), onclick: (e) => { e.currentTarget.href = smsHref([c.phone], msg.value); } }, 'SMS'),
+            h('a', { class: 'btn callbtn', href: telHref(c.phone), 'aria-label': `Call ${c.name}` }, svgIcon(ICONS.phone)))));
+      }
+    }
+  }
+  actions.append(h('p', { class: 'tiny faint' }, 'Oju opens WhatsApp or your messages app with the text ready; you press send. Nothing goes through Oju.'));
+}
+
 // ---------------------------------------------------------------- Private contacts
 
 async function ensureAreas() {
@@ -515,6 +680,7 @@ function contactEditor(existing = null) {
     idx.search(area.value).forEach((a) => options.append(h('option', { value: idx.label(a) })));
   });
   const note = h('input', { type: 'text', id: 'c-note', maxlength: '120', value: existing?.note || '', placeholder: 'Optional, e.g. cousin, mechanic' });
+  const sos = h('input', { type: 'checkbox', id: 'c-sos', checked: !!existing?.sos });
   const err = h('div', { class: 'small', role: 'alert', style: { color: '#ff8a8a' } });
   const form = h('form', { class: 'stack', onsubmit: async (e) => {
     e.preventDefault();
@@ -523,7 +689,7 @@ function contactEditor(existing = null) {
       picked = idx.fromLabel(area.value) || idx.search(area.value, 1)[0];
       if (!picked) { err.textContent = 'Pick an area from the list so it can go on the map.'; return; }
     }
-    await app.vault.upsert({ id: existing?.id, name: name.value.trim(), phone: phone.value.trim(), note: note.value.trim(),
+    await app.vault.upsert({ id: existing?.id, name: name.value.trim(), phone: phone.value.trim(), note: note.value.trim(), sos: sos.checked,
       area: picked ? { label: idx.label(picked), s: picked.s, lat: picked.lat, lon: picked.lon } : null });
     $('dialog').close();
     toast('Saved on this phone, encrypted.');
@@ -532,12 +698,13 @@ function contactEditor(existing = null) {
   h('div', { class: 'field' }, h('label', { for: 'c-phone' }, 'Phone'), phone),
   h('div', { class: 'field' }, h('label', { for: 'c-area' }, 'Area they live or work in'), area, options),
   h('div', { class: 'field' }, h('label', { for: 'c-note' }, 'Note'), note),
+  h('label', { class: 'h-row small', for: 'c-sos' }, h('span', {}, 'Emergency contact: gets your SOS and "I\'m safe" messages'), sos),
   err,
   h('div', { class: 'actions' },
     h('button', { class: 'btn primary', type: 'submit' }, 'Save'),
     existing ? h('button', { class: 'btn danger', type: 'button', onclick: async () => { await app.vault.remove(existing.id); $('dialog').close(); toast('Deleted.'); } }, 'Delete') : null));
   openDialog(existing ? 'Edit contact' : 'Add contact', form);
-  setTimeout(() => name.focus(), 50);
+  name.focus();
 }
 
 async function importContacts(list) {
@@ -816,7 +983,9 @@ async function refresh() {
   try {
     const live = await getJSON('data/live.json');
     app.live = live;
+    app.summary = (await getJSON('data/history/summary.json', { optional: true })) || app.summary;
     renderNow();
+    if (app.tab === 'trends') renderTrends();
     if (app.selected) renderState(app.selected);
     updateFreshness();
     await app.map.setStates(app.states, live, app.boundaries);
@@ -824,6 +993,7 @@ async function refresh() {
     app.map.setPoints('events', liveEvents().filter((e) => e.place).map((e) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [e.place.lon, e.place.lat] },
       properties: { id: e.id, sev: e.sev, title: e.title, place: e.place.name, toll: casualtyText(e.casualties), n: e.n_outlets, state: e.states[0] || '' } })));
     checkWatched();
+    updateZones();
     app.map.setPoints('fires', (live.fires || []).map(([lat, lon, state, when, frp]) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties: { state, when, frp } })));
     app.map.setPoints('disasters', (live.disasters || []).filter((d) => d.lat != null).map((d) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [d.lon, d.lat] }, properties: { name: d.name, level: d.level, url: d.url || '' } })));
   } catch (e) {
@@ -860,6 +1030,7 @@ async function boot() {
     setSheet(order[(order.indexOf($('sheet').dataset.size || 'peek') + 1) % 3]);
   });
   $('locate').addEventListener('click', () => locateMe());
+  $('sos').addEventListener('click', () => openSos('sos'));
   $('open-settings').addEventListener('click', () => openSettings());
   $('freshness').addEventListener('click', () => app.live && openSources());
   $('dialog-close').addEventListener('click', () => $('dialog').close());

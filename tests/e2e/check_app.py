@@ -37,6 +37,7 @@ async def main():
         await pg.fill("#c-name", "Ngozi Eze")
         await pg.fill("#c-phone", "0802 123 4567")
         await pg.fill("#c-area", "Lekki")
+        await pg.check("#c-sos")
         await pg.click("#dialog button[type=submit]")
         await pg.wait_for_selector("text=Contacts (1)")
 
@@ -72,6 +73,14 @@ async def main():
         await pg.wait_for_selector("text=You are in Lagos", timeout=10000)
         await pg.wait_for_selector("text=Set by you: Ikorodu")
         await ctx.set_geolocation({"latitude": 6.59, "longitude": 3.36})
+
+        # SOS lists the emergency contact with ready WhatsApp and SMS links carrying the location.
+        await pg.click("#sos")
+        await pg.wait_for_selector("text=Text all 1 emergency contact by SMS", timeout=15000)
+        sms = await pg.get_attribute("text=Text all 1 emergency contact by SMS", "href")
+        assert sms.startswith("sms:08021234567") and "maps.google.com" in sms, sms
+        await pg.screenshot(path=str(OUT / "sos.png"))
+        await pg.click("#dialog-close")
 
         await pg.click("[data-tab=private]")
         await pg.click("#panel-private >> text=Lock")

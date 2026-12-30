@@ -64,3 +64,18 @@ test('geometry', () => {
   assert.equal(locateState(6.6, 3.35, states, null).code, 'LA');
   assert.equal(locateState(51.5, -0.1, states, null).code, null);
 });
+
+test('weekly buckets and change text', async () => {
+  globalThis.document = globalThis.document || { createElement: () => ({}) };
+  const { weekly, changeText } = await import('../../web/js/trends.js');
+  const dates = Array.from({ length: 90 }, (_, i) => `d${i}`);
+  const series = { n: Array(90).fill(1), s3: Array(90).fill(0), k: Array(90).fill(2), a: Array(90).fill(0) };
+  const w = weekly(series, dates, Array(90).fill('live'));
+  assert.equal(w.length, 13);
+  assert.equal(w[w.length - 1].n, 7);
+  assert.equal(w[0].n, 6); // 90 = 12 full weeks + 6 days
+  assert.equal(w.reduce((a, x) => a + x.k, 0), 180);
+  assert.match(changeText({ last30: 12, prev30: 8, change30: 50 }), /up 50%/);
+  assert.match(changeText({ last30: 0, prev30: 0, change30: null }), /No reported incidents/);
+  assert.match(changeText({ last30: 3, prev30: 0, change30: null }), /none in the 30 before/);
+});

@@ -82,7 +82,7 @@ export class OjuMap {
   _init() {
     const m = this.map;
     const empty = { type: 'FeatureCollection', features: [] };
-    for (const id of ['states', 'bubbles', 'events', 'fires', 'disasters', 'places', 'contacts', 'me']) m.addSource(id, { type: 'geojson', data: empty });
+    for (const id of ['states', 'lgas', 'zones', 'bubbles', 'events', 'fires', 'disasters', 'places', 'contacts', 'me']) m.addSource(id, { type: 'geojson', data: empty });
 
     m.addLayer({ id: 'states-fill', type: 'fill', source: 'states', paint: {
       'fill-color': LEVEL_COLOR,
@@ -93,6 +93,18 @@ export class OjuMap {
       'line-width': ['case', ['boolean', ['feature-state', 'selected'], false], 2.2, 0.8],
     } }, 'place-label');
 
+    m.addLayer({ id: 'lgas-line', type: 'line', source: 'lgas', minzoom: 7, paint: {
+      'line-color': '#2b3846', 'line-width': ['interpolate', ['linear'], ['zoom'], 7, 0.4, 11, 1.2],
+    } }, 'states-line');
+    m.addLayer({ id: 'lga-label', type: 'symbol', source: 'lgas', minzoom: 9, layout: {
+      'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 11, 'symbol-placement': 'point',
+    }, paint: { 'text-color': '#5f6e7c', 'text-halo-color': '#0b1117', 'text-halo-width': 1 } }, 'place-label');
+    m.addLayer({ id: 'zones-fill', type: 'fill', source: 'zones', paint: {
+      'fill-color': ['match', ['get', 'sev'], 3, '#ef4b4b', '#f0a531'], 'fill-opacity': ['*', 0.22, ['get', 'strength']],
+    } });
+    m.addLayer({ id: 'zones-line', type: 'line', source: 'zones', paint: {
+      'line-color': ['match', ['get', 'sev'], 3, '#ef4b4b', '#f0a531'], 'line-opacity': ['get', 'strength'], 'line-width': 1.2, 'line-dasharray': [2, 1.5],
+    } });
     m.addLayer({ id: 'fires', type: 'circle', source: 'fires', layout: { visibility: 'none' }, paint: {
       'circle-color': '#ff8a3d', 'circle-opacity': 0.85,
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 1.6, 10, 4],
@@ -131,6 +143,18 @@ export class OjuMap {
     }, paint: { 'text-color': '#b8c4cf', 'text-halo-color': '#0b1117', 'text-halo-width': 1.4 } });
     m.addLayer({ id: 'me-halo', type: 'circle', source: 'me', paint: { 'circle-color': '#4d9fff', 'circle-opacity': 0.18, 'circle-radius': 18 } });
     m.addLayer({ id: 'me', type: 'circle', source: 'me', paint: { 'circle-color': '#4d9fff', 'circle-radius': 7, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } });
+
+    // LGA outlines are half a megabyte, so they load the first time someone zooms in.
+    const loadLgas = async () => {
+      if (this.lgasLoaded || m.getZoom() < 6.5) return;
+      this.lgasLoaded = true;
+      try {
+        const res = await fetch('data/lgas.geojson');
+        if (res.ok) m.getSource('lgas').setData(await res.json());
+      } catch { this.lgasLoaded = false; }
+    };
+    m.on('zoomend', loadLgas);
+    loadLgas();
 
     const pick = (e) => {
       const f = e.features?.[0];
