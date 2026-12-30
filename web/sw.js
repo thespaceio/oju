@@ -1,6 +1,6 @@
 // Oju service worker: the app shell works offline, live data is always
 // fetched fresh first and falls back to the last copy when the network fails.
-const VERSION = 'oju-v2';
+const VERSION = 'oju-v3';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest', 'icons/oju.svg',
   'js/app.js', 'js/dom.js', 'js/geo.js', 'js/map.js', 'js/vault.js', 'js/contacts.js',

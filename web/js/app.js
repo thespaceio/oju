@@ -330,21 +330,67 @@ function showPlacesOnMap(rows) {
 
 // ---------------------------------------------------------------- Near me
 
-function locateMe({ quiet = false } = {}) {
-  if (!('geolocation' in navigator)) { toast('This browser cannot share your location.'); return; }
-  if (!quiet) toast('Finding you…');
-  navigator.geolocation.getCurrentPosition(async (pos) => {
-    const { latitude: lat, longitude: lon, accuracy } = pos.coords;
-    const where = locateState(lat, lon, app.states, app.boundaries);
-    app.me = { lat, lon, accuracy, code: where.code, exact: where.exact, at: Date.now() };
-    app.map.setPoints('me', [{ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties: {} }]);
-    app.map.flyTo(lat, lon, 12);
-    const rows = await loadPlaces(nearestStates(lat, lon, app.states, 220).slice(0, 4).concat(where.code ? [where.code] : []).filter((v, i, a) => a.indexOf(v) === i));
-    showPlacesOnMap(rows);
-    showTab('near');
+const ROUGH_M = 3000; // worse than this means the browser guessed from the network, not GPS
+const MANUAL_KEY = 'oju.manual-location.v1';
+
+async function setMe({ lat, lon, accuracy = null, manual = false, label = '' }) {
+  const where = locateState(lat, lon, app.states, app.boundaries);
+  app.me = { lat, lon, accuracy, manual, label, code: where.code, exact: where.exact, at: Date.now() };
+  app.map.setPoints('me', [{ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties: {} }]);
+  app.map.flyTo(lat, lon, accuracy && accuracy > ROUGH_M ? 9 : 12);
+  const codes = [...new Set([...(where.code ? [where.code] : []), ...nearestStates(lat, lon, app.states, 220).slice(0, 4)])];
+  showPlacesOnMap(await loadPlaces(codes));
+  showTab('near');
+}
+
+// Browsers answer quickly with a rough network guess and improve as GPS
+// locks on, so Oju listens for a few seconds and keeps the most accurate fix.
+function locateMe() {
+  if (!('geolocation' in navigator)) { toast('This browser cannot share your location. Set your area instead.'); chooseArea(); return; }
+  toast('Finding you… this can take a few seconds outdoors.', 6000);
+  let best = null;
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    navigator.geolocation.clearWatch(id);
+    clearTimeout(timer);
+    if (!best) { toast('Could not get your location. Set your area instead.'); chooseArea(); return; }
+    const { latitude: lat, longitude: lon, accuracy } = best.coords;
+    try { localStorage.removeItem(MANUAL_KEY); } catch { /* ignore */ }
+    setMe({ lat, lon, accuracy });
+  };
+  const id = navigator.geolocation.watchPosition((pos) => {
+    if (!best || pos.coords.accuracy < best.coords.accuracy) best = pos;
+    if (pos.coords.accuracy <= 100) finish();
   }, (err) => {
-    toast(err.code === 1 ? 'Location permission was declined.' : 'Could not get your location.');
-  }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+    if (err.code === 1) { done = true; clearTimeout(timer); toast('Location permission was declined. You can set your area instead.'); chooseArea(); }
+  }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+  const timer = setTimeout(finish, 12000);
+}
+
+async function chooseArea() {
+  const idx = await ensureAreas();
+  const input = h('input', { type: 'search', id: 'me-area', list: 'me-area-options', autocomplete: 'off', placeholder: 'Start typing: Ikorodu, Wuse, Bodija…' });
+  const options = h('datalist', { id: 'me-area-options' });
+  input.addEventListener('input', () => { clear(options); idx.search(input.value).forEach((a) => options.append(h('option', { value: idx.label(a) }))); });
+  const err = h('div', { class: 'small', role: 'alert', style: { color: '#ff8a8a' } });
+  const remember = h('input', { type: 'checkbox', id: 'me-remember', checked: true });
+  openDialog('Set where you are', h('form', { class: 'stack', onsubmit: (e) => {
+    e.preventDefault();
+    const a = idx.fromLabel(input.value) || idx.search(input.value, 1)[0];
+    if (!a) { err.textContent = 'Pick a place from the list.'; return; }
+    const loc = { lat: a.lat, lon: a.lon, manual: true, label: idx.label(a) };
+    try { if (remember.checked) localStorage.setItem(MANUAL_KEY, JSON.stringify(loc)); else localStorage.removeItem(MANUAL_KEY); } catch { /* ignore */ }
+    $('dialog').close();
+    setMe(loc);
+  } },
+  h('p', { class: 'small muted' }, 'Use this when your phone gives a rough or wrong position. Distances are then measured from the middle of the area you pick.'),
+  h('div', { class: 'field' }, h('label', { for: 'me-area' }, 'Your area, town or LGA'), input, options),
+  h('label', { class: 'h-row small', for: 'me-remember' }, h('span', {}, 'Remember on this phone'), remember),
+  err,
+  h('button', { class: 'btn primary', type: 'submit' }, 'Use this area')));
+  setTimeout(() => input.focus(), 50);
 }
 
 function placeRow({ kind, name, lat, lon, phone, d }) {
@@ -372,7 +418,9 @@ async function renderNear() {
       h('h2', {}, 'What is near me'),
       h('p', { class: 'muted small' }, 'Oju finds the closest police stations, hospitals and fire stations, the emergency lines for your state, alerts around you, and the people in your private contacts who are close by.'),
       h('div', { class: 'notice info' }, 'Your location is used on this phone only. Oju has no server that receives it.'),
-      h('div', { class: 'section' }, h('button', { class: 'btn primary block', type: 'button', onclick: () => locateMe() }, 'Use my location')),
+      h('div', { class: 'section stack' },
+        h('button', { class: 'btn primary block', type: 'button', onclick: () => locateMe() }, 'Use my location'),
+        h('button', { class: 'btn block', type: 'button', onclick: () => chooseArea() }, 'Set my area instead')),
       h('div', { class: 'section' }, h('h3', {}, 'Or pick your state'), statePicker()),
     );
     return;
@@ -380,10 +428,17 @@ async function renderNear() {
   const { lat, lon, code } = app.me;
   const box = code ? app.live?.states?.[code] : null;
   panel.append(h('div', { class: 'h-row' },
-    h('div', {}, h('h2', {}, code ? `You are in ${stateName(code)}` : 'You seem to be outside Nigeria'), h('div', { class: 'tiny muted' }, `Located ${timeAgo(new Date(app.me.at).toISOString())}${app.me.accuracy ? ` · within about ${formatKm(app.me.accuracy / 1000)}` : ''}${app.me.exact ? '' : ' · state is approximate until boundaries load'}`)),
+    h('div', {}, h('h2', {}, code ? `You are in ${stateName(code)}` : 'You seem to be outside Nigeria'), h('div', { class: 'tiny muted' }, app.me.manual ? `Set by you: ${app.me.label}` : `Located ${timeAgo(new Date(app.me.at).toISOString())}${app.me.accuracy ? ` · within about ${formatKm(app.me.accuracy / 1000)}` : ''} · ${app.me.lat.toFixed(4)}, ${app.me.lon.toFixed(4)}${app.me.exact ? '' : ' · state is approximate until boundaries load'}`)),
     box ? levelPill(box.level) : null));
-  panel.append(h('div', { class: 'section actions' },
-    h('button', { class: 'btn', type: 'button', onclick: () => locateMe() }, 'Refresh'),
+  const rough = !app.me.manual && app.me.accuracy > ROUGH_M;
+  if (rough) {
+    panel.append(h('div', { class: 'notice section' },
+      `Your phone only gave a rough position (within about ${formatKm(app.me.accuracy / 1000)}), so this may be the wrong place. `,
+      'Turn on GPS or "precise location" for your browser and try again outdoors, or set your area yourself.'));
+  }
+  panel.append(h('div', { class: 'section actions row-wrap' },
+    h('button', { class: `btn${rough ? '' : ''}`, type: 'button', onclick: () => locateMe() }, 'Locate me again'),
+    h('button', { class: `btn${rough ? ' primary' : ''}`, type: 'button', onclick: () => chooseArea() }, 'Set my area'),
     code ? h('button', { class: 'btn', type: 'button', onclick: () => selectState(code) }, 'State details') : null));
 
   // contacts near me
@@ -833,6 +888,15 @@ async function boot() {
   setInterval(refresh, 5 * 60 * 1000);
   setInterval(updateFreshness, 60 * 1000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+
+  try {
+    const saved = JSON.parse(localStorage.getItem(MANUAL_KEY) || 'null');
+    if (saved && Number.isFinite(saved.lat) && Number.isFinite(saved.lon)) {
+      const where = locateState(saved.lat, saved.lon, app.states, app.boundaries);
+      app.me = { ...saved, code: where.code, exact: where.exact, at: Date.now() };
+      app.map.setPoints('me', [{ type: 'Feature', geometry: { type: 'Point', coordinates: [saved.lon, saved.lat] }, properties: {} }]);
+    }
+  } catch { /* ignore */ }
 
   const hash = location.hash.slice(1).toUpperCase();
   if (app.byCode[hash]) selectState(hash);

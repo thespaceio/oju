@@ -61,6 +61,18 @@ async def main():
         assert "Ikeja Police Division" in near_text, "nearest police from OpenStreetMap"
         await pg.screenshot(path=str(OUT / "near.png"))
 
+        # A rough network position (as browsers give without GPS) is flagged, and the area can be set by hand.
+        await ctx.set_geolocation({"latitude": 7.38, "longitude": 3.95, "accuracy": 30000})
+        await pg.click("text=Locate me again")
+        await pg.wait_for_selector("text=only gave a rough position", timeout=20000)
+        await pg.screenshot(path=str(OUT / "rough.png"))
+        await pg.click("#panel-near >> text=Set my area")
+        await pg.fill("#me-area", "Ikorodu")
+        await pg.click("#dialog button[type=submit]")
+        await pg.wait_for_selector("text=You are in Lagos", timeout=10000)
+        await pg.wait_for_selector("text=Set by you: Ikorodu")
+        await ctx.set_geolocation({"latitude": 6.59, "longitude": 3.36})
+
         await pg.click("[data-tab=private]")
         await pg.click("#panel-private >> text=Lock")
         await pg.wait_for_selector("text=Contacts are locked")
