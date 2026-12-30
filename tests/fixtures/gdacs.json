@@ -1,0 +1,4 @@
+{"type":"FeatureCollection","features":[
+ {"type":"Feature","geometry":{"type":"Point","coordinates":[6.6,9.5]},"properties":{"eventtype":"FL","eventid":1103000,"name":"Flood in Nigeria","alertlevel":"Orange","fromdate":"2026-12-20T00:00:00","todate":"2026-12-30T00:00:00","iso3":"NGA","description":"Flood in Nigeria","url":{"report":"https://www.gdacs.org/report.aspx?eventid=1103000&eventtype=FL"}}},
+ {"type":"Feature","geometry":{"type":"Point","coordinates":[2.1,13.5]},"properties":{"eventtype":"DR","eventid":5,"name":"Drought in Niger","alertlevel":"Green","iso3":"NER","affectedcountries":[{"iso3":"NER"}]}}
+]}

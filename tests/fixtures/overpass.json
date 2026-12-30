@@ -1,0 +1,7 @@
+{"elements":[
+ {"type":"node","id":1,"lat":6.60,"lon":3.35,"tags":{"amenity":"police","name":"Ikeja Police Division","phone":"+234 803 000 0000;+234 1 234"}},
+ {"type":"way","id":2,"center":{"lat":6.52,"lon":3.37},"tags":{"amenity":"hospital","name":"Lagos University Teaching Hospital"}},
+ {"type":"node","id":3,"lat":9.06,"lon":7.49,"tags":{"amenity":"fire_station"}},
+ {"type":"node","id":4,"lat":9.06,"lon":7.49,"tags":{"amenity":"school","name":"Not wanted"}},
+ {"type":"node","id":5,"lat":40.0,"lon":3.0,"tags":{"amenity":"police","name":"Far away"}}
+]}

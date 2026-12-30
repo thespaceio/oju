@@ -1,0 +1,3 @@
+{"success":true,"errors":[],"result":{"annotations":[
+ {"id":"901","dataSource":"ALL","description":"Fibre cut affecting MTN users in Lagos and Ogun","scope":"Lagos","startDate":"2026-12-30T05:00:00Z","endDate":null,"locations":["NG"],"asns":[29465],"asnsDetails":[{"asn":"29465","name":"MTN Nigeria"}],"eventType":"OUTAGE","linkedUrl":"https://x.com/example","outage":{"outageCause":"CABLE_CUT","outageType":"NETWORK"}}
+]}}

@@ -1,0 +1,8 @@
+{"elements":[
+ {"type":"node","id":10,"lat":6.4474,"lon":3.4723,"tags":{"place":"suburb","name":"Lekki"}},
+ {"type":"node","id":11,"lat":6.6018,"lon":3.3515,"tags":{"place":"suburb","name":"Ikeja"}},
+ {"type":"relation","id":12,"center":{"lat":6.61,"lon":3.34},"tags":{"boundary":"administrative","admin_level":"6","name":"Ikeja"}},
+ {"type":"node","id":13,"lat":9.0765,"lon":7.4683,"tags":{"place":"neighbourhood","name":"Wuse"}},
+ {"type":"node","id":14,"lat":9.08,"lon":7.40,"tags":{"place":"village","name":"Too small"}},
+ {"type":"node","id":15,"lat":48.85,"lon":2.35,"tags":{"place":"city","name":"Paris"}}
+]}

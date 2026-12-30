@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q tests
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --test tests/js/web.test.mjs
+      - name: No inline scripts or styles (the CSP forbids them)
+        run: |
+          python3 - <<'PY'
+          import re, sys
+          html = open("web/index.html").read()
+          bad = [t for t in re.findall(r"<script[^>]*>", html) if "src=" not in t]
+          bad += re.findall(r"\son[a-z]+=\"|\sstyle=\"", html)
+          if bad:
+              sys.exit(f"inline code found: {bad}")
+          print("index.html is CSP clean")
+          PY

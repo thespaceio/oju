@@ -1,0 +1,5 @@
+{"articles": [
+ {"url": "https://www.premiumtimesng.com/news/kaduna-attack.html", "url_mobile": "", "title": "Bandits attack Birnin Gwari travellers in Kaduna", "seendate": "20261230T081500Z", "socialimage": "https://www.premiumtimesng.com/img/kaduna.jpg", "domain": "premiumtimesng.com", "language": "English", "sourcecountry": "Nigeria"},
+ {"url": "https://punchng.com/fire-guts-lagos-market/", "title": "Fire guts Lagos market, traders count losses", "seendate": "20261230T071500Z", "socialimage": "", "domain": "punchng.com", "language": "English", "sourcecountry": "Nigeria"},
+ {"url": "https://example.ng/cholera", "title": "Cholera outbreak kills five in Borno IDP camp", "seendate": "20261230T050000Z", "socialimage": "", "domain": "example.ng", "language": "English", "sourcecountry": "Nigeria"}
+]}

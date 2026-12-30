@@ -1,0 +1,59 @@
+name: Collect live data and publish
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["web/**", "pipeline/**", ".github/workflows/update.yml"]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Week number for the places cache
+        id: week
+        run: echo "key=places-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - name: Prepare site folder
+        run: cp -r web _site
+      - name: Restore police, hospital and fire station data
+        uses: actions/cache@v4
+        with:
+          path: _site/data/places
+          key: ${{ steps.week.outputs.key }}
+          restore-keys: places-
+      - name: Collect live data
+        env:
+          PYTHONPATH: pipeline
+          FIRMS_MAP_KEY: ${{ secrets.FIRMS_MAP_KEY }}
+          CLOUDFLARE_RADAR_TOKEN: ${{ secrets.CLOUDFLARE_RADAR_TOKEN }}
+          OJU_PREVIOUS_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data/live.json
+        run: python -m oju.build --out _site/data
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

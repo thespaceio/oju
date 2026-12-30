@@ -1,0 +1,716 @@
+import { h, clear, toast, timeAgo, telHref, whatsappHref, directionsHref, formatKm, svgIcon, ICONS } from './dom.js';
+import { haversineKm, locateState, nearestStates } from './geo.js';
+import { OjuMap } from './map.js';
+import { Vault } from './vault.js';
+import { AreaIndex, parseVCards, contactPickerSupported, pickContacts } from './contacts.js';
+
+const $ = (id) => document.getElementById(id);
+const LEVEL_TEXT = { alert: 'Alert', watch: 'Watch', calm: 'Calm' };
+const KIND_TEXT = { police: 'Police', hospital: 'Hospital', fire: 'Fire station' };
+const KIND_ABBR = { police: 'P', hospital: 'H', fire: 'F' };
+const SETTINGS_KEY = 'oju.settings.v1';
+
+const app = {
+  live: null,
+  states: [],
+  byCode: {},
+  boundaries: null,
+  hotlines: null,
+  areas: null,
+  areaIndex: null,
+  places: new Map(),
+  me: null,
+  selected: null,
+  catFilter: null,
+  showAllStories: false,
+  layers: { alerts: true, fires: false, disasters: true, traffic: false, services: true, contacts: true },
+  settings: loadSettings(),
+  vault: new Vault(),
+};
+
+function loadSettings() {
+  try { return { tomtomKey: '', dataSaver: false, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }; } catch { return { tomtomKey: '', dataSaver: false }; }
+}
+function saveSettings() {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(app.settings)); } catch { /* private mode */ }
+}
+
+async function getJSON(path, { optional = false } = {}) {
+  try {
+    const res = await fetch(path, { cache: 'no-cache' });
+    if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
+    return await res.json();
+  } catch (e) {
+    if (optional) return null;
+    throw e;
+  }
+}
+
+// ---------------------------------------------------------------- sheet & tabs
+
+function setSheet(size) {
+  const sheet = $('sheet');
+  sheet.classList.remove('half', 'full');
+  if (size !== 'peek') sheet.classList.add(size);
+  sheet.dataset.size = size;
+  document.body.dataset.sheet = size;
+}
+
+function showTab(name, { open = true } = {}) {
+  for (const t of document.querySelectorAll('.tab')) t.setAttribute('aria-selected', String(t.dataset.tab === name));
+  for (const p of document.querySelectorAll('.panel')) p.hidden = p.id !== `panel-${name}`;
+  app.tab = name;
+  if (open && ($('sheet').dataset.size || 'peek') === 'peek') setSheet('half');
+  if (name === 'near') renderNear();
+  if (name === 'private') renderPrivate();
+}
+
+// ---------------------------------------------------------------- shared bits
+
+function levelPill(level) {
+  return h('span', { class: `pill ${level}` }, LEVEL_TEXT[level] || level);
+}
+
+function storyCard(s) {
+  const img = !app.settings.dataSaver && s.image;
+  const meta = h('div', { class: 'meta' },
+    h('span', { class: `sev sev-${s.sev}`, title: `Severity ${s.sev} of 3` }),
+    h('span', {}, s.source),
+    h('span', {}, '·'),
+    h('span', {}, timeAgo(s.published)),
+    s.states.map((c) => h('span', { class: 'tag' }, app.byCode[c]?.name === 'Federal Capital Territory' ? 'FCT' : (app.byCode[c]?.name || c))),
+  );
+  const a = h('a', { class: `story${img ? '' : ' noimg'}`, href: s.url, target: '_blank', rel: 'noopener noreferrer' },
+    h('div', {}, h('div', { class: 't' }, s.title), meta));
+  if (img) {
+    const im = h('img', { class: 'thumb', src: s.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', decoding: 'async' });
+    im.addEventListener('error', () => { im.remove(); a.classList.add('noimg'); });
+    a.append(im);
+  }
+  return h('div', { class: 'card' }, a);
+}
+
+function callButton(number, label = 'Call') {
+  return h('a', { class: 'btn callbtn', href: telHref(number), 'aria-label': `${label} ${number}` }, svgIcon(ICONS.phone), label);
+}
+
+function sourcesLine() {
+  const src = app.live?.sources || [];
+  const ok = src.filter((s) => s.status === 'ok').length;
+  return h('button', { class: 'btn block', type: 'button', onclick: openSources },
+    `${ok} of ${src.length} sources live · see which`);
+}
+
+function stateName(code) {
+  const s = app.byCode[code];
+  return s ? (s.code === 'FC' ? 'FCT Abuja' : s.name) : code;
+}
+
+// ---------------------------------------------------------------- Now tab
+
+function renderNow() {
+  const panel = clear($('panel-now'));
+  const live = app.live;
+  if (!live) { panel.append(h('div', { class: 'empty' }, 'Loading live data…')); return; }
+  const boxes = live.states;
+  const count = (lvl) => Object.values(boxes).filter((b) => b.level === lvl).length;
+
+  panel.append(
+    h('div', { class: 'summary-grid' },
+      h('div', { class: 'stat alert' }, h('b', {}, count('alert')), h('span', {}, 'states on alert')),
+      h('div', { class: 'stat watch' }, h('b', {}, count('watch')), h('span', {}, 'to watch')),
+      h('div', { class: 'stat calm' }, h('b', {}, count('calm')), h('span', {}, 'calm'))),
+    h('div', { class: 'section legend' },
+      h('span', {}, h('i', { class: 'l-alert' }), 'Alert: deaths, abductions or a major warning'),
+      h('span', {}, h('i', { class: 'l-watch' }), 'Watch: incidents or weather warnings'),
+      h('span', {}, h('i', { class: 'l-calm' }), 'Calm: nothing reported')),
+  );
+
+  const hot = Object.entries(boxes).filter(([, b]) => b.level !== 'calm')
+    .sort((a, b) => (b[1].level === 'alert') - (a[1].level === 'alert') || b[1].score - a[1].score).slice(0, 10);
+  const sec = h('div', { class: 'section' }, h('h3', {}, 'States to watch'));
+  if (!hot.length) sec.append(h('div', { class: 'empty' }, 'Nothing flagged right now.'));
+  const list = h('div', { class: 'stack' });
+  for (const [code, b] of hot) {
+    list.append(h('button', { class: 'card click state-row', type: 'button', onclick: () => selectState(code) },
+      h('span', { class: `bar ${b.level}` }),
+      h('div', {}, h('div', { class: 'name' }, stateName(code)), h('div', { class: 'why' }, b.reasons[0] || '')),
+      levelPill(b.level)));
+  }
+  sec.append(list);
+  panel.append(sec);
+
+  const incidents = live.stories.filter((s) => s.sev > 0 && (!app.catFilter || s.cats.includes(app.catFilter)));
+  const cats = h('div', { class: 'row-wrap' },
+    h('button', { class: 'chip small', type: 'button', 'aria-pressed': String(!app.catFilter), onclick: () => { app.catFilter = null; renderNow(); } }, 'All'),
+    Object.entries(live.categories).map(([k, v]) => {
+      const n = live.stories.filter((s) => s.sev > 0 && s.cats.includes(k)).length;
+      return n ? h('button', { class: 'chip small', type: 'button', 'aria-pressed': String(app.catFilter === k), onclick: () => { app.catFilter = app.catFilter === k ? null : k; renderNow(); } }, `${v} ${n}`) : null;
+    }));
+  const feed = h('div', { class: 'stack' });
+  const shown = app.showAllStories ? incidents : incidents.slice(0, 25);
+  shown.forEach((s) => feed.append(storyCard(s)));
+  if (!incidents.length) feed.append(h('div', { class: 'empty' }, 'No incident reports in the last 48 hours.'));
+  if (incidents.length > shown.length) feed.append(h('button', { class: 'btn block', type: 'button', onclick: () => { app.showAllStories = true; renderNow(); } }, `Show ${incidents.length - shown.length} more`));
+  panel.append(h('div', { class: 'section' }, h('h3', {}, 'Latest incident reports'), cats, h('div', { class: 'section' }, feed)));
+
+  panel.append(h('div', { class: 'section' },
+    h('p', { class: 'tiny faint' }, 'Reports come from Nigerian newsrooms and the GDELT news index and are sorted by keyword rules. They can be late, duplicated or wrong. Tap a story to read it at the source.'),
+    sourcesLine()));
+}
+
+// ---------------------------------------------------------------- State tab
+
+function hotlineBlock(code) {
+  const hl = app.hotlines;
+  const wrap = h('div', { class: 'stack' });
+  wrap.append(h('div', { class: 'card call' },
+    h('div', {}, h('div', { class: 'label' }, 'Emergency 112'), h('div', { class: 'tiny muted' }, 'Police, ambulance, fire. Free from any network.')),
+    callButton('112')));
+  for (const e of hl?.states?.[code] || []) {
+    wrap.append(h('div', { class: 'card call' }, h('div', {}, h('div', { class: 'label' }, `${e.label} ${e.number}`), e.note ? h('div', { class: 'tiny muted' }, e.note) : null), callButton(e.number)));
+  }
+  const lines = hl?.police_lines?.[code] || [];
+  if (lines.length) {
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'h-row' }, h('div', { class: 'label' }, 'State police control room'), h('span', { class: 'tag' }, 'unverified')),
+      h('div', { class: 'stack section' }, lines.map((n) => h('div', { class: 'call' }, h('span', {}, n), callButton(n)))),
+      h('p', { class: 'tiny faint' }, 'From a list published by ', h('a', { href: hl.police_lines._source_url, target: '_blank', rel: 'noopener noreferrer' }, 'Pulse Nigeria'), ' that names no official source. Try 112 first.')));
+  }
+  const national = (hl?.national || []).filter((e) => e.number !== '112');
+  wrap.append(h('details', { class: 'card' }, h('summary', {}, 'National lines'),
+    h('div', { class: 'stack section' }, national.map((e) => h('div', { class: 'call' },
+      h('div', {}, h('div', { class: 'label' }, `${e.label}`), h('div', { class: 'tiny muted' }, `${e.number}${e.verified ? '' : ' · unverified'}`)),
+      callButton(e.number))))));
+  return wrap;
+}
+
+function weatherBlock(w) {
+  if (!w) return h('div', { class: 'card muted small' }, 'Weather unavailable right now.');
+  return h('div', { class: 'card weather' },
+    h('div', { class: 'temp' }, `${Math.round(w.temp)}°`),
+    h('div', {}, h('b', {}, w.text), h('span', { class: 'muted' }, ` in ${w.place}`)),
+    h('div', { class: 'small muted' },
+      `Feels ${Math.round(w.feels)}° · today ${Math.round(w.min)}° to ${Math.round(w.max)}° · rain ${w.rain_chance ?? 0}% · wind ${Math.round(w.wind)} km/h`
+      + (w.visibility != null ? ` · visibility ${w.visibility >= 10000 ? '10+ km' : formatKm(w.visibility / 1000)}` : '')),
+    w.flags?.length ? h('div', { class: 'notice', style: { 'grid-column': '1 / -1' } }, w.flags.join(' · ')) : null);
+}
+
+function renderState(code) {
+  const panel = clear($('panel-state'));
+  if (!code) {
+    panel.append(h('div', { class: 'empty' }, 'Tap a state on the map, or pick one below.'), statePicker());
+    return;
+  }
+  const st = app.byCode[code];
+  const box = app.live?.states?.[code] || { level: 'calm', reasons: [], counts: {} };
+  panel.append(
+    h('div', { class: 'h-row' },
+      h('div', {}, h('h2', {}, st.code === 'FC' ? 'Federal Capital Territory' : `${st.name} State`), h('div', { class: 'small muted' }, `Capital ${st.capital} · ${st.zone}`)),
+      levelPill(box.level)),
+  );
+  if (box.reasons?.length) panel.append(h('div', { class: 'section stack' }, box.reasons.map((r) => h('div', { class: 'small' }, `• ${r}`))));
+  else panel.append(h('p', { class: 'small muted' }, 'Nothing reported in the last 24 hours.'));
+
+  panel.append(h('div', { class: 'section' }, h('h3', {}, 'Weather now'), weatherBlock(box.weather)));
+
+  const stories = (app.live?.stories || []).filter((s) => s.states.includes(code));
+  const incidents = stories.filter((s) => s.sev > 0);
+  const others = stories.filter((s) => s.sev === 0);
+  const feed = h('div', { class: 'stack' }, incidents.slice(0, 20).map(storyCard));
+  if (!incidents.length) feed.append(h('div', { class: 'empty' }, 'No incident reports in the last 48 hours.'));
+  panel.append(h('div', { class: 'section' }, h('h3', {}, 'Incident reports'), feed));
+  if (others.length) panel.append(h('details', { class: 'section' }, h('summary', { class: 'muted' }, `Other news from ${st.name} (${others.length})`), h('div', { class: 'stack section' }, others.slice(0, 20).map(storyCard))));
+
+  const disasters = (app.live?.disasters || []).filter((d) => d.state === code);
+  const outages = (app.live?.outages || []).filter((o) => o.states.includes(code));
+  if (disasters.length || outages.length || box.fires) {
+    const sec = h('div', { class: 'section stack' }, h('h3', {}, 'Warnings and signals'));
+    for (const d of disasters) sec.append(h('div', { class: 'card' }, h('div', { class: 'h-row' }, h('b', {}, d.name), h('span', { class: `pill ${d.level === 'green' ? 'calm' : d.level === 'orange' ? 'watch' : 'alert'}` }, `GDACS ${d.level}`)), d.url ? h('a', { class: 'small', href: d.url, target: '_blank', rel: 'noopener noreferrer' }, 'GDACS report') : null));
+    for (const o of outages) sec.append(h('div', { class: 'card' }, h('b', {}, `Internet disruption${o.ongoing ? ' (ongoing)' : ''}`), h('div', { class: 'small muted' }, [o.description || o.scope, o.networks.join(', '), o.cause?.replace(/_/g, ' ').toLowerCase()].filter(Boolean).join(' · ')), o.url ? h('a', { class: 'small', href: o.url, target: '_blank', rel: 'noopener noreferrer' }, 'Source') : null));
+    if (box.fires) sec.append(h('div', { class: 'card small' }, h('b', {}, `${box.fires} satellite fire detection${box.fires > 1 ? 's' : ''} today`), h('div', { class: 'muted' }, 'NASA FIRMS. In the dry season most are farm and bush burning, not emergencies. Turn on the Fires layer to see them.')));
+    panel.append(sec);
+  }
+
+  panel.append(h('div', { class: 'section' }, h('h3', {}, 'Emergency numbers'), hotlineBlock(code)));
+  const svc = h('div', { class: 'section' }, h('h3', {}, 'Police, hospitals and fire stations'));
+  const btn = h('button', { class: 'btn block', type: 'button', onclick: async () => {
+    btn.disabled = true;
+    const rows = await loadPlaces([code]);
+    showPlacesOnMap(rows);
+    app.layers.services = true; renderLayerChips();
+    btn.textContent = rows.length ? `${rows.length} places shown on the map. Zoom in to see them.` : 'No places mapped in OpenStreetMap for this state yet.';
+  } }, 'Show them on the map');
+  svc.append(btn);
+  panel.append(svc);
+}
+
+function statePicker() {
+  const sel = h('select', { 'aria-label': 'Choose a state', onchange: (e) => e.target.value && selectState(e.target.value) },
+    h('option', { value: '' }, 'Choose a state…'),
+    [...app.states].sort((a, b) => a.name.localeCompare(b.name)).map((s) => h('option', { value: s.code }, s.code === 'FC' ? 'FCT Abuja' : s.name)));
+  return h('div', { class: 'section' }, sel);
+}
+
+function selectState(code, { fly = true } = {}) {
+  app.selected = code;
+  app.map.select(code);
+  renderState(code);
+  showTab('state');
+  if (fly) app.map.flyToState(app.byCode[code], app.boundaries);
+}
+
+// ---------------------------------------------------------------- places
+
+async function loadPlaces(codes) {
+  const rows = [];
+  for (const code of codes) {
+    if (!app.places.has(code)) app.places.set(code, (await getJSON(`data/places/${code}.json`, { optional: true })) || []);
+    rows.push(...app.places.get(code));
+  }
+  return rows;
+}
+
+function showPlacesOnMap(rows) {
+  app.map.setPoints('places', rows.map(([kind, name, lat, lon, phone, addr]) => ({
+    type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties: { kind, name, phone, addr },
+  })));
+}
+
+// ---------------------------------------------------------------- Near me
+
+function locateMe({ quiet = false } = {}) {
+  if (!('geolocation' in navigator)) { toast('This browser cannot share your location.'); return; }
+  if (!quiet) toast('Finding you…');
+  navigator.geolocation.getCurrentPosition(async (pos) => {
+    const { latitude: lat, longitude: lon, accuracy } = pos.coords;
+    const where = locateState(lat, lon, app.states, app.boundaries);
+    app.me = { lat, lon, accuracy, code: where.code, exact: where.exact, at: Date.now() };
+    app.map.setPoints('me', [{ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties: {} }]);
+    app.map.flyTo(lat, lon, 12);
+    const rows = await loadPlaces(nearestStates(lat, lon, app.states, 220).slice(0, 4).concat(where.code ? [where.code] : []).filter((v, i, a) => a.indexOf(v) === i));
+    showPlacesOnMap(rows);
+    showTab('near');
+  }, (err) => {
+    toast(err.code === 1 ? 'Location permission was declined.' : 'Could not get your location.');
+  }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+}
+
+function placeRow({ kind, name, lat, lon, phone, d }) {
+  return h('div', { class: 'card place' },
+    h('span', { class: `ico ${kind}`, 'aria-hidden': 'true' }, KIND_ABBR[kind] || '•'),
+    h('div', {}, h('div', { class: 'label' }, name || `${KIND_TEXT[kind]} (no name on map)`), h('div', { class: 'tiny muted' }, `${KIND_TEXT[kind]} · ${formatKm(d)}${phone ? ` · ${phone}` : ''}`)),
+    h('div', { class: 'actions' },
+      phone ? h('a', { class: 'btn callbtn', href: telHref(phone), 'aria-label': `Call ${name}` }, svgIcon(ICONS.phone)) : null,
+      h('a', { class: 'btn', href: directionsHref(lat, lon), target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Directions to ${name || KIND_TEXT[kind]}` }, svgIcon(ICONS.route))));
+}
+
+function contactRow(c, d) {
+  return h('div', { class: 'card place' },
+    h('span', { class: 'ico contact', 'aria-hidden': 'true' }, (c.name || '?').slice(0, 1).toUpperCase()),
+    h('div', {}, h('div', { class: 'label' }, c.name), h('div', { class: 'tiny muted' }, [c.area?.label, d != null ? formatKm(d) : null].filter(Boolean).join(' · '))),
+    h('div', { class: 'actions' },
+      c.phone ? h('a', { class: 'btn callbtn', href: telHref(c.phone), 'aria-label': `Call ${c.name}` }, svgIcon(ICONS.phone)) : null,
+      c.phone && whatsappHref(c.phone) ? h('a', { class: 'btn', href: whatsappHref(c.phone), target: '_blank', rel: 'noopener noreferrer', 'aria-label': `WhatsApp ${c.name}` }, svgIcon(ICONS.chat)) : null));
+}
+
+async function renderNear() {
+  const panel = clear($('panel-near'));
+  if (!app.me) {
+    panel.append(
+      h('h2', {}, 'What is near me'),
+      h('p', { class: 'muted small' }, 'Oju finds the closest police stations, hospitals and fire stations, the emergency lines for your state, alerts around you, and the people in your private contacts who are close by.'),
+      h('div', { class: 'notice info' }, 'Your location is used on this phone only. Oju has no server that receives it.'),
+      h('div', { class: 'section' }, h('button', { class: 'btn primary block', type: 'button', onclick: () => locateMe() }, 'Use my location')),
+      h('div', { class: 'section' }, h('h3', {}, 'Or pick your state'), statePicker()),
+    );
+    return;
+  }
+  const { lat, lon, code } = app.me;
+  const box = code ? app.live?.states?.[code] : null;
+  panel.append(h('div', { class: 'h-row' },
+    h('div', {}, h('h2', {}, code ? `You are in ${stateName(code)}` : 'You seem to be outside Nigeria'), h('div', { class: 'tiny muted' }, `Located ${timeAgo(new Date(app.me.at).toISOString())}${app.me.accuracy ? ` · within about ${formatKm(app.me.accuracy / 1000)}` : ''}${app.me.exact ? '' : ' · state is approximate until boundaries load'}`)),
+    box ? levelPill(box.level) : null));
+  panel.append(h('div', { class: 'section actions' },
+    h('button', { class: 'btn', type: 'button', onclick: () => locateMe() }, 'Refresh'),
+    code ? h('button', { class: 'btn', type: 'button', onclick: () => selectState(code) }, 'State details') : null));
+
+  // contacts near me
+  const csec = h('div', { class: 'section' }, h('h3', {}, 'My contacts nearby'));
+  if (!app.vault.exists) csec.append(h('p', { class: 'small muted' }, 'Add people to your private contacts to see who is close. ', h('button', { class: 'btn', type: 'button', onclick: () => showTab('private') }, 'Set up contacts')));
+  else if (!app.vault.unlocked) csec.append(h('button', { class: 'btn block', type: 'button', onclick: () => showTab('private') }, 'Unlock contacts to see who is close'));
+  else {
+    const ranked = app.vault.contacts.filter((c) => c.area).map((c) => ({ c, d: haversineKm(lat, lon, c.area.lat, c.area.lon) })).sort((a, b) => a.d - b.d).slice(0, 8);
+    if (!ranked.length) csec.append(h('p', { class: 'small muted' }, 'None of your contacts has an area yet.'));
+    ranked.forEach(({ c, d }) => csec.append(contactRow(c, d)));
+    if (ranked.length) csec.append(h('p', { class: 'tiny faint' }, 'Distances are to the area you gave each contact, not where they are right now.'));
+  }
+  panel.append(csec);
+
+  const rows = await loadPlaces([...new Set([...(code ? [code] : []), ...nearestStates(lat, lon, app.states, 220).slice(0, 4)])]);
+  const ranked = rows.map(([kind, name, plat, plon, phone]) => ({ kind, name, lat: plat, lon: plon, phone, d: haversineKm(lat, lon, plat, plon) })).sort((a, b) => a.d - b.d);
+  const ssec = h('div', { class: 'section' }, h('h3', {}, 'Closest services'));
+  if (!ranked.length) ssec.append(h('p', { class: 'small muted' }, 'No police, hospitals or fire stations are mapped near you yet.'));
+  for (const kind of ['police', 'hospital', 'fire']) {
+    const top = ranked.filter((r) => r.kind === kind).slice(0, 3);
+    top.forEach((r) => ssec.append(placeRow(r)));
+  }
+  ssec.append(h('p', { class: 'tiny faint' }, 'From OpenStreetMap, which volunteers keep up to date. Some places are missing or have no phone number. Call 112 in an emergency.'));
+  panel.append(ssec);
+
+  if (code) {
+    panel.append(h('div', { class: 'section' }, h('h3', {}, 'Emergency numbers'), hotlineBlock(code)));
+    const local = (app.live?.stories || []).filter((s) => s.sev > 0 && s.states.includes(code)).slice(0, 8);
+    if (local.length) panel.append(h('div', { class: 'section stack' }, h('h3', {}, `Reports in ${stateName(code)}`), local.map(storyCard)));
+  }
+}
+
+// ---------------------------------------------------------------- Private contacts
+
+async function ensureAreas() {
+  if (!app.areaIndex) {
+    app.areas = await getJSON('data/areas.json');
+    app.areaIndex = new AreaIndex(app.areas, app.states);
+  }
+  return app.areaIndex;
+}
+
+function passphraseForm({ title, hint, action, confirm = false, onSubmit }) {
+  const pass = h('input', { type: 'password', autocomplete: confirm ? 'new-password' : 'current-password', minlength: '8', required: true, id: 'vault-pass' });
+  const pass2 = confirm ? h('input', { type: 'password', autocomplete: 'new-password', required: true, id: 'vault-pass2' }) : null;
+  const err = h('div', { class: 'small', style: { color: '#ff8a8a' }, role: 'alert' });
+  const btn = h('button', { class: 'btn primary block', type: 'submit' }, action);
+  const form = h('form', { class: 'stack', onsubmit: async (e) => {
+    e.preventDefault();
+    err.textContent = '';
+    if (confirm && pass.value !== pass2.value) { err.textContent = 'The two passphrases do not match.'; return; }
+    btn.disabled = true; btn.textContent = 'Working…';
+    try { await onSubmit(pass.value); } catch (ex) { err.textContent = ex.message; btn.disabled = false; btn.textContent = action; }
+  } },
+  h('h2', {}, title), h('p', { class: 'small muted' }, hint),
+  h('div', { class: 'field' }, h('label', { for: 'vault-pass' }, 'Passphrase'), pass),
+  confirm ? h('div', { class: 'field' }, h('label', { for: 'vault-pass2' }, 'Type it again'), pass2) : null,
+  err, btn);
+  return form;
+}
+
+function contactEditor(existing = null) {
+  const idx = app.areaIndex;
+  const name = h('input', { type: 'text', id: 'c-name', required: true, maxlength: '80', value: existing?.name || '', autocomplete: 'off' });
+  const phone = h('input', { type: 'tel', id: 'c-phone', maxlength: '24', value: existing?.phone || '', autocomplete: 'off', placeholder: '0803 000 0000' });
+  const listId = 'area-options';
+  const area = h('input', { type: 'search', id: 'c-area', list: listId, maxlength: '80', value: existing?.area?.label || '', autocomplete: 'off', placeholder: 'Start typing: Lekki, Wuse, Bodija…' });
+  const options = h('datalist', { id: listId });
+  area.addEventListener('input', () => {
+    clear(options);
+    idx.search(area.value).forEach((a) => options.append(h('option', { value: idx.label(a) })));
+  });
+  const note = h('input', { type: 'text', id: 'c-note', maxlength: '120', value: existing?.note || '', placeholder: 'Optional, e.g. cousin, mechanic' });
+  const err = h('div', { class: 'small', role: 'alert', style: { color: '#ff8a8a' } });
+  const form = h('form', { class: 'stack', onsubmit: async (e) => {
+    e.preventDefault();
+    let picked = null;
+    if (area.value.trim()) {
+      picked = idx.fromLabel(area.value) || idx.search(area.value, 1)[0];
+      if (!picked) { err.textContent = 'Pick an area from the list so it can go on the map.'; return; }
+    }
+    await app.vault.upsert({ id: existing?.id, name: name.value.trim(), phone: phone.value.trim(), note: note.value.trim(),
+      area: picked ? { label: idx.label(picked), s: picked.s, lat: picked.lat, lon: picked.lon } : null });
+    $('dialog').close();
+    toast('Saved on this phone, encrypted.');
+  } },
+  h('div', { class: 'field' }, h('label', { for: 'c-name' }, 'Name'), name),
+  h('div', { class: 'field' }, h('label', { for: 'c-phone' }, 'Phone'), phone),
+  h('div', { class: 'field' }, h('label', { for: 'c-area' }, 'Area they live or work in'), area, options),
+  h('div', { class: 'field' }, h('label', { for: 'c-note' }, 'Note'), note),
+  err,
+  h('div', { class: 'actions' },
+    h('button', { class: 'btn primary', type: 'submit' }, 'Save'),
+    existing ? h('button', { class: 'btn danger', type: 'button', onclick: async () => { await app.vault.remove(existing.id); $('dialog').close(); toast('Deleted.'); } }, 'Delete') : null));
+  openDialog(existing ? 'Edit contact' : 'Add contact', form);
+  setTimeout(() => name.focus(), 50);
+}
+
+async function importContacts(list) {
+  const idx = await ensureAreas();
+  const rows = [];
+  for (const c of list) {
+    const phone = (c.phones || [])[0] || '';
+    if (!c.name && !phone) continue;
+    const a = idx.guess(c.address);
+    rows.push({ name: (c.name || phone).slice(0, 80), phone: phone.slice(0, 24), note: (c.note || '').slice(0, 120),
+      area: a ? { label: a.approx ? `${idx.label(a)} (approx.)` : idx.label(a), s: a.s, lat: a.lat, lon: a.lon } : null });
+  }
+  await app.vault.addMany(rows);
+  const placed = rows.filter((r) => r.area).length;
+  toast(`Imported ${rows.length}. ${placed} placed on the map, ${rows.length - placed} need an area.`, 4200);
+}
+
+async function renderPrivate() {
+  const panel = clear($('panel-private'));
+  const v = app.vault;
+  if (!v.exists) {
+    panel.append(passphraseForm({
+      title: 'Your private contacts',
+      hint: 'Give people an area and Oju shows who is close to you. The list is encrypted on this phone with your passphrase and never uploaded. If you forget the passphrase the list cannot be recovered.',
+      action: 'Create encrypted contacts', confirm: true,
+      onSubmit: async (p) => { await v.create(p); await ensureAreas(); },
+    }));
+    return;
+  }
+  if (!v.unlocked) {
+    panel.append(passphraseForm({
+      title: 'Contacts are locked', hint: 'Enter your passphrase. Oju locks them again after 10 minutes without use.',
+      action: 'Unlock', onSubmit: async (p) => { await v.unlock(p); await ensureAreas(); },
+    }), h('div', { class: 'section' }, h('button', { class: 'btn danger block', type: 'button', onclick: () => {
+      if (window.confirm('Delete the encrypted contacts on this phone? This cannot be undone.')) { v.wipe(); toast('Contacts deleted from this phone.'); }
+    } }, 'Forgot passphrase: delete and start again')));
+    return;
+  }
+  await ensureAreas();
+  const file = h('input', { type: 'file', accept: '.vcf,text/vcard,text/x-vcard', hidden: true, onchange: async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    if (f.size > 5 * 1024 * 1024) { toast('That file is too large.'); return; }
+    await importContacts(parseVCards(await f.text()));
+    e.target.value = '';
+  } });
+  const backupIn = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      const pass = window.prompt('Passphrase used for this backup');
+      if (!pass) return;
+      const n = await v.importBackup(JSON.parse(await f.text()), pass);
+      toast(`Restored ${n} contacts.`);
+    } catch (ex) { toast(ex.message); }
+    e.target.value = '';
+  } });
+
+  panel.append(
+    h('div', { class: 'h-row' }, h('h2', {}, `Contacts (${v.contacts.length})`), h('button', { class: 'btn', type: 'button', onclick: () => v.lock() }, 'Lock')),
+    h('div', { class: 'notice good section' }, 'Encrypted on this phone. Not uploaded anywhere.'),
+    h('div', { class: 'section row-wrap' },
+      h('button', { class: 'btn primary', type: 'button', onclick: () => contactEditor() }, 'Add'),
+      contactPickerSupported() ? h('button', { class: 'btn', type: 'button', onclick: async () => {
+        try { await importContacts(await pickContacts()); } catch (ex) { if (ex.name !== 'AbortError') toast('Could not open your contacts.'); }
+      } }, 'Pick from phone') : null,
+      h('button', { class: 'btn', type: 'button', onclick: () => file.click() }, 'Import .vcf'), file),
+    contactPickerSupported() ? null : h('p', { class: 'tiny faint' }, 'To bring in many at once, export your contacts as a .vcf file (on iPhone: Contacts, select, Share; on Android: Contacts, Export) and import it here.'),
+  );
+
+  const needs = v.contacts.filter((c) => !c.area);
+  const placed = v.contacts.filter((c) => c.area).sort((a, b) => a.name.localeCompare(b.name));
+  const search = h('input', { type: 'search', placeholder: 'Search contacts', 'aria-label': 'Search contacts' });
+  const list = h('div', { class: 'stack section' });
+  const draw = () => {
+    clear(list);
+    const q = search.value.trim().toLowerCase();
+    const rows = [...needs, ...placed].filter((c) => !q || c.name.toLowerCase().includes(q) || (c.area?.label || '').toLowerCase().includes(q));
+    for (const c of rows.slice(0, 200)) {
+      const row = contactRow(c, app.me && c.area ? haversineKm(app.me.lat, app.me.lon, c.area.lat, c.area.lon) : null);
+      if (!c.area) row.querySelector('.tiny').textContent = 'Needs an area to show on the map';
+      row.addEventListener('click', (e) => { if (!e.target.closest('a')) contactEditor(c); });
+      row.classList.add('click');
+      list.append(row);
+    }
+    if (!rows.length) list.append(h('div', { class: 'empty' }, v.contacts.length ? 'No match.' : 'No contacts yet.'));
+  };
+  search.addEventListener('input', draw);
+  draw();
+  panel.append(h('div', { class: 'section' }, search), list);
+
+  panel.append(h('details', { class: 'section card' }, h('summary', {}, 'Backup and security'),
+    h('div', { class: 'stack section' },
+      h('button', { class: 'btn', type: 'button', onclick: async () => {
+        const box = await v.exportBackup();
+        const url = URL.createObjectURL(new Blob([JSON.stringify(box)], { type: 'application/json' }));
+        const a = h('a', { href: url, download: `oju-contacts-${new Date().toISOString().slice(0, 10)}.json` });
+        document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+      } }, 'Download encrypted backup'),
+      h('button', { class: 'btn', type: 'button', onclick: () => backupIn.click() }, 'Restore a backup'), backupIn,
+      h('button', { class: 'btn', type: 'button', onclick: async () => {
+        const next = window.prompt('New passphrase (8 characters or more)');
+        if (!next) return;
+        try { await v.changePassphrase(next); toast('Passphrase changed.'); } catch (ex) { toast(ex.message); }
+      } }, 'Change passphrase'),
+      h('button', { class: 'btn danger', type: 'button', onclick: () => {
+        if (window.confirm('Delete every contact on this phone? This cannot be undone.')) { v.wipe(); toast('Deleted.'); }
+      } }, 'Delete all contacts'))));
+}
+
+function updateContactLayer() {
+  const show = app.vault.unlocked && app.layers.contacts;
+  app.map.setPoints('contacts', show ? app.vault.contacts.filter((c) => c.area).map((c) => ({
+    type: 'Feature', geometry: { type: 'Point', coordinates: [c.area.lon, c.area.lat] }, properties: { id: c.id, name: c.name, area: c.area.label },
+  })) : []);
+}
+
+// ---------------------------------------------------------------- layers, dialogs, freshness
+
+const LAYERS = [
+  { id: 'alerts', label: 'Alerts', sw: '#ef4b4b', layers: ['states-fill', 'bubbles', 'bubble-count'] },
+  { id: 'disasters', label: 'Disasters', sw: '#4d9fff', layers: ['disasters'] },
+  { id: 'fires', label: 'Fires', sw: '#ff8a3d', layers: ['fires'] },
+  { id: 'traffic', label: 'Traffic', sw: '#f0a531' },
+  { id: 'services', label: 'Police & hospitals', sw: '#1fb978', layers: ['places'] },
+  { id: 'contacts', label: 'My contacts', sw: '#a78bfa', layers: ['contacts'] },
+];
+
+function renderLayerChips() {
+  const nav = clear($('layers'));
+  for (const l of LAYERS) {
+    nav.append(h('button', { class: 'chip', type: 'button', 'aria-pressed': String(app.layers[l.id]), onclick: () => toggleLayer(l.id) },
+      h('span', { class: 'sw', style: { background: l.sw } }), l.label));
+  }
+}
+
+function toggleLayer(id) {
+  if (id === 'traffic' && !app.layers.traffic && !app.settings.tomtomKey) {
+    openSettings('Traffic needs a free TomTom key. Paste it below; it stays on this device.');
+    return;
+  }
+  app.layers[id] = !app.layers[id];
+  const def = LAYERS.find((l) => l.id === id);
+  if (id === 'traffic') app.map.setTraffic(app.settings.tomtomKey, app.layers.traffic);
+  else if (def.layers) app.map.setVisible(def.layers, app.layers[id]);
+  if (id === 'contacts') updateContactLayer();
+  if (id === 'fires' && app.layers.fires && !(app.live?.fires || []).length) {
+    const st = app.live?.sources?.find((s) => s.id === 'firms');
+    toast(st?.status === 'ok' ? 'No fires detected in the last day.' : 'Fire data is not connected yet.');
+  }
+  renderLayerChips();
+}
+
+function openDialog(title, body) {
+  $('dialog-title').textContent = title;
+  clear($('dialog-body')).append(body);
+  if (!$('dialog').open) $('dialog').showModal();
+}
+
+function openSources() {
+  const src = app.live?.sources || [];
+  openDialog('Where the data comes from', h('div', { class: 'stack' },
+    h('p', { class: 'small muted' }, `Last collected ${timeAgo(app.live.generated_at)} (${new Date(app.live.generated_at).toLocaleString()}). Oju collects every 30 minutes.`),
+    h('div', { class: 'sources-list' }, src.map((s) => h('div', { class: 'src' },
+      h('span', { class: `dot ${s.status}` }),
+      h('div', {}, h('a', { href: s.url, target: '_blank', rel: 'noopener noreferrer' }, s.name), s.note ? h('div', { class: 'tiny faint' }, s.note) : null),
+      h('span', { class: 'tiny muted' }, s.status === 'ok' ? `${s.count}` : s.status)))),
+    h('p', { class: 'tiny faint' }, `State boundaries: ${app.live.boundaries === 'exact' ? 'geoBoundaries (CC BY 4.0)' : 'not loaded yet, states are placed by nearest capital'}. Areas for contacts: nigeria-lga-data (MIT). Map: OpenFreeMap and OpenStreetMap.`)));
+}
+
+function openSettings(message) {
+  const key = h('input', { type: 'password', id: 's-key', value: app.settings.tomtomKey, autocomplete: 'off', placeholder: 'Paste your TomTom API key' });
+  const saver = h('input', { type: 'checkbox', id: 's-saver', checked: app.settings.dataSaver });
+  openDialog('Settings', h('div', { class: 'stack' },
+    message ? h('div', { class: 'notice info' }, message) : null,
+    h('div', { class: 'field' }, h('label', { for: 's-key' }, 'Traffic (TomTom key)'), key,
+      h('span', { class: 'tiny faint' }, 'Free at developer.tomtom.com. The key is kept in this browser and sent only to TomTom with map tiles.')),
+    h('label', { class: 'h-row small', for: 's-saver' }, h('span', {}, 'Data saver: hide news pictures'), saver),
+    h('button', { class: 'btn primary', type: 'button', onclick: () => {
+      app.settings.tomtomKey = key.value.trim();
+      app.settings.dataSaver = saver.checked;
+      saveSettings();
+      if (app.settings.tomtomKey && message) { app.layers.traffic = true; }
+      app.map.setTraffic(app.settings.tomtomKey, app.layers.traffic);
+      renderLayerChips(); renderNow(); if (app.selected) renderState(app.selected);
+      $('dialog').close();
+    } }, 'Save'),
+    h('details', { class: 'card' }, h('summary', {}, 'About Oju and your privacy'),
+      h('div', { class: 'small muted stack section' },
+        h('p', {}, 'Oju shows public information only: news headlines from Nigerian newsrooms, the GDELT news index, Open-Meteo weather, NASA satellite fire detections, GDACS disaster alerts, Cloudflare Radar internet outages and OpenStreetMap places.'),
+        h('p', {}, 'Your location and your contacts stay on this device. Oju is a static website with no accounts, no analytics and no server that receives your data.'),
+        h('p', {}, 'Oju does not track people and has no access to cameras, phones or private systems.'),
+        h('a', { href: 'https://github.com/thespaceio/oju', target: '_blank', rel: 'noopener noreferrer' }, 'Source code on GitHub')))));
+}
+
+function updateFreshness() {
+  const live = app.live;
+  const dot = $('fresh-dot');
+  dot.className = 'dot';
+  if (!live) { $('fresh-text').textContent = 'Live data unavailable'; dot.classList.add('down'); return; }
+  const ageMin = (Date.now() - Date.parse(live.generated_at)) / 60000;
+  const src = live.sources;
+  const ok = src.filter((s) => s.status === 'ok').length;
+  dot.classList.add(ageMin < 50 ? 'live' : ageMin < 180 ? 'stale' : 'down');
+  $('fresh-text').textContent = `${ageMin < 50 ? 'Live' : 'Updated'} ${timeAgo(live.generated_at)} · ${ok}/${src.length} sources`;
+}
+
+// ---------------------------------------------------------------- boot
+
+async function refresh() {
+  try {
+    const live = await getJSON('data/live.json');
+    app.live = live;
+    renderNow();
+    if (app.selected) renderState(app.selected);
+    updateFreshness();
+    await app.map.setStates(app.states, live, app.boundaries);
+    if (app.selected) app.map.select(app.selected);
+    app.map.setPoints('fires', (live.fires || []).map(([lat, lon, state, when, frp]) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties: { state, when, frp } })));
+    app.map.setPoints('disasters', (live.disasters || []).filter((d) => d.lat != null).map((d) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [d.lon, d.lat] }, properties: { name: d.name, level: d.level, url: d.url || '' } })));
+  } catch (e) {
+    console.warn(e);
+    if (!app.live) clear($('panel-now')).append(h('div', { class: 'empty' }, 'Could not load live data. Check your connection; Oju will try again.'));
+  }
+  updateFreshness();
+}
+
+async function boot() {
+  app.map = new OjuMap($('map'), {
+    onStateClick: (code) => selectState(code, { fly: false }),
+    onPlaceClick: (layer, p, coords) => {
+      if (layer === 'places') {
+        app.map.popup(coords, [h('div', { class: 'popup-title' }, p.name || KIND_TEXT[p.kind]), h('div', { class: 'popup-sub' }, [KIND_TEXT[p.kind], p.phone, p.addr].filter(Boolean).join(' · ')),
+          h('div', { class: 'actions section' }, p.phone ? callButton(p.phone) : null, h('a', { class: 'btn', href: directionsHref(coords[1], coords[0]), target: '_blank', rel: 'noopener noreferrer' }, 'Directions'))]);
+      } else if (layer === 'contacts') {
+        const c = app.vault.contacts?.find((x) => x.id === p.id);
+        if (c) app.map.popup(coords, [h('div', { class: 'popup-title' }, c.name), h('div', { class: 'popup-sub' }, c.area?.label || ''), h('div', { class: 'actions section' }, c.phone ? callButton(c.phone) : null)]);
+      } else if (layer === 'disasters') {
+        app.map.popup(coords, [h('div', { class: 'popup-title' }, p.name), h('div', { class: 'popup-sub' }, `GDACS ${p.level} alert`), p.url ? h('a', { href: p.url, target: '_blank', rel: 'noopener noreferrer' }, 'Report') : null]);
+      } else if (layer === 'fires') {
+        app.map.popup(coords, [h('div', { class: 'popup-title' }, 'Satellite fire detection'), h('div', { class: 'popup-sub' }, `${timeAgo(p.when)} · ${p.frp} MW radiative power · NASA FIRMS`)]);
+      }
+    },
+  });
+
+  document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => showTab(t.dataset.tab)));
+  $('grip').addEventListener('click', () => {
+    const order = ['peek', 'half', 'full'];
+    setSheet(order[(order.indexOf($('sheet').dataset.size || 'peek') + 1) % 3]);
+  });
+  $('locate').addEventListener('click', () => locateMe());
+  $('open-settings').addEventListener('click', () => openSettings());
+  $('freshness').addEventListener('click', () => app.live && openSources());
+  $('dialog-close').addEventListener('click', () => $('dialog').close());
+  for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => app.vault.touch(), { passive: true });
+  app.vault.onChange(() => { updateContactLayer(); if (app.tab === 'private') renderPrivate(); if (app.tab === 'near') renderNear(); });
+
+  renderLayerChips();
+  setSheet('peek');
+  renderNow();
+  app.map.setVisible('fires', app.layers.fires);
+
+  const [states, boundaries, hotlines] = await Promise.all([
+    getJSON('data/states.json'),
+    getJSON('data/states.geojson', { optional: true }),
+    getJSON('data/hotlines.json', { optional: true }),
+  ]);
+  app.states = states;
+  app.byCode = Object.fromEntries(states.map((s) => [s.code, s]));
+  app.boundaries = boundaries;
+  app.hotlines = hotlines;
+  renderState(null);
+  if (app.settings.tomtomKey && app.layers.traffic) app.map.setTraffic(app.settings.tomtomKey, true);
+  await refresh();
+  setInterval(refresh, 5 * 60 * 1000);
+  setInterval(updateFreshness, 60 * 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+
+  const hash = location.hash.slice(1).toUpperCase();
+  if (app.byCode[hash]) selectState(hash);
+
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+boot();

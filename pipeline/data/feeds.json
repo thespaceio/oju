@@ -1,0 +1,22 @@
+{
+  "_note": "Public RSS feeds of Nigerian newsrooms. Oju keeps only the headline, a short summary, the link and the preview image, and always links back to the publisher.",
+  "rss": [
+    {"id": "punch", "name": "Punch", "url": "https://punchng.com/feed/"},
+    {"id": "premiumtimes", "name": "Premium Times", "url": "https://www.premiumtimesng.com/feed"},
+    {"id": "vanguard", "name": "Vanguard", "url": "https://www.vanguardngr.com/feed/"},
+    {"id": "channels", "name": "Channels TV", "url": "https://www.channelstv.com/feed/"},
+    {"id": "thecable", "name": "TheCable", "url": "https://www.thecable.ng/feed"},
+    {"id": "dailytrust", "name": "Daily Trust", "url": "https://dailytrust.com/feed/"},
+    {"id": "guardian", "name": "The Guardian Nigeria", "url": "https://guardian.ng/feed/"},
+    {"id": "dailypost", "name": "Daily Post", "url": "https://dailypost.ng/feed/"},
+    {"id": "leadership", "name": "Leadership", "url": "https://leadership.ng/feed/"},
+    {"id": "tribune", "name": "Nigerian Tribune", "url": "https://tribuneonlineng.com/feed/"},
+    {"id": "sahara", "name": "Sahara Reporters", "url": "https://saharareporters.com/feeds/latest/feed"},
+    {"id": "businessday", "name": "BusinessDay", "url": "https://businessday.ng/feed/"}
+  ],
+  "gdelt": {
+    "query": "(kidnap OR kidnapped OR gunmen OR bandits OR attack OR killed OR explosion OR flood OR fire OR collapse OR crash OR protest OR outbreak OR cholera OR blackout) sourcecountry:nigeria",
+    "timespan": "24h",
+    "maxrecords": 250
+  }
+}
