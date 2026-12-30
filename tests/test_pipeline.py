@@ -86,6 +86,9 @@ def test_overpass_areas(gaz):
     ("National grid collapse plunges states into blackout", "infrastructure", 1),
     ("EFCC arrests 40 suspected fraudsters in Ibadan", "cyber", 1),
     ("Floods displace thousands in Kogi", "flood", 3),
+    ("Gunmen attack village in Kebbi", "security", 2),
+    ("Herders attack farmers in Benue, kill 10", "security", 3),
+    ("Heavy traffic on Third Mainland Bridge", "traffic", 1),
 ])
 def test_classify(title, cat, sev):
     v = classify(title)
@@ -100,6 +103,10 @@ def test_classify(title, cat, sev):
     "Naira gains against dollar at official market",
     "Governor attacks opposition over defection",
     "Ceasefire talks resume",
+    "Okorocha attacks Uzodimma over Imo roads",
+    "Bird strike disrupts United Nigeria Airlines flight",
+    "Trafficked baby rescued in Kano",
+    "2027 Budget analysis: procedural erosion",
 ])
 def test_not_incidents(title):
     assert classify(title).severity == 0
@@ -118,6 +125,7 @@ def test_parse_rss(gaz):
     assert market["image"] == "https://cdn.punchng.com/market.jpg"
     assert market["states"] == ["LA"]
     assert by_title["Militants threaten Niger Delta pipelines"]["states"] == []
+    assert zam["local"] and not by_title["Super Eagles striker fires warning ahead of AFCON"]["states"]
     # unsafe or empty entries never make it through
     assert all(i["url"].startswith("https://") for i in items)
     assert len(items) == 6

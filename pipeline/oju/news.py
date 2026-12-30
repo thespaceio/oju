@@ -24,6 +24,7 @@ IMG_RE = re.compile(r"<img[^>]+src=[\"']([^\"']+)[\"']", re.IGNORECASE)
 SPACE_RE = re.compile(r"\s+")
 TRACKING = {"utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "fbclid", "gclid", "amp"}
 SUMMARY_CHARS = 220
+NIGERIA_RX = re.compile(r"\bNigeria|\bNaija\b|\bFG\b|Federal Government|\bNPF\b|\bNEMA\b|\bFRSC\b|\bNCDC\b|\bDHQ\b|Tinubu")
 
 
 def clean_text(raw: str | None) -> str:
@@ -133,6 +134,7 @@ def make_story(gaz: Gazetteer, *, title: str, url: str, source: str, published: 
         "sev": verdict.severity,
         "why": list(verdict.reasons),
         "states": states,
+        "local": bool(states) or bool(NIGERIA_RX.search(f"{title} {summary}")),
     }
 
 

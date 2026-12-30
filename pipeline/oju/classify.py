@@ -31,15 +31,18 @@ RULES: list[tuple[str, re.Pattern, int]] = [
     ("security", _rx(r"gunm[ae]n", r"bandits?\b", r"kidnap", r"abduct", r"insurgen", r"boko haram", r"iswap",
                      r"lakurawa", r"terroris", r"militia", r"jihadi", r"shot dead", r"ambush", r"cult(?:ists?)? clash",
                      r"armed robber", r"suicide bomb", r"\bied\b", r"bomb(?:ing|ed|s)?\b", r"airstrike", r"herders?\b.{0,30}\b(?:attack|clash|kill)",
-                     r"attack(?:s|ed|ers)?\b", r"massacre", r"beheaded", r"hostage"), 2),
+                     r"massacre", r"beheaded", r"hostage"), 2),
+    # "attack" alone is common in politics ("X attacks Y"), so it only counts
+    # as security next to words about violence; see WEAK_SECURITY below.
     ("accident", _rx(r"crash(?:es|ed)?\b", r"accident", r"collision", r"tanker", r"capsiz", r"boat mishap",
                      r"building collapse", r"collapsed building", r"building collapses", r"derail", r"plane crash",
                      r"auto crash", r"lone crash", r"multiple crash"), 2),
     ("fire", _rx(r"fire outbreak", r"fire guts", r"fire razes", r"fire destroys", r"fire engulfs", r"inferno",
                  r"blaze", r"gutted by fire", r"razed", r"market fire", r"fire incident", r"tanker explosion",
                  r"gas explosion", r"pipeline (?:fire|explosion)"), 2),
-    ("flood", _rx(r"flood(?:s|ing|ed)?\b", r"rainstorm", r"windstorm", r"heavy rain", r"downpour", r"erosion",
-                  r"heatwave", r"heat wave", r"nimet", r"dam (?:release|overflow)", r"gully"), 2),
+    ("flood", _rx(r"flood(?:s|ing|ed)?\b", r"rainstorm", r"windstorm", r"heavy rain", r"downpour",
+                  r"heatwave", r"heat wave", r"nimet", r"dam (?:release|overflow)", r"gully erosion",
+                  r"erosion (?:menace|site|ravag|threat)"), 2),
     ("health", _rx(r"cholera", r"lassa", r"mpox", r"meningitis", r"diphtheria", r"measles", r"outbreak",
                    r"anthrax", r"yellow fever", r"\bncdc\b", r"epidemic"), 2),
     ("unrest", _rx(r"protest", r"demonstrat", r"\briot", r"strike\b", r"strikes\b", r"industrial action",
@@ -49,9 +52,15 @@ RULES: list[tuple[str, re.Pattern, int]] = [
                            r"service outage", r"disco\b", r"\btcn\b", r"vandali[sz]"), 1),
     ("cyber", _rx(r"hack(?:ed|ers?|ing)?\b", r"data breach", r"breach", r"data leak", r"leaked data", r"ponzi",
                   r"phishing", r"cyber", r"ransomware", r"scam", r"fraudsters?", r"sim swap", r"\befcc\b"), 1),
-    ("traffic", _rx(r"gridlock", r"traffic", r"road closure", r"closes? (?:road|bridge)", r"diversion",
+    ("traffic", _rx(r"gridlock", r"traffic (?:jam|gridlock|congestion|diversion|situation|update|light)", r"heavy traffic",
+                    r"road closure", r"closes? (?:road|bridge)", r"diversion",
                     r"lastma", r"\bfrsc\b", r"expressway", r"bridge (?:closure|repair)"), 1),
 ]
+
+WEAK_SECURITY = _rx(r"attack(?:s|ed|ers)?\b", r"raid(?:s|ed)?\b", r"clash(?:es|ed)?\b")
+VIOLENCE = _rx(r"kill", r"dead\b", r"death", r"injur", r"gun", r"armed", r"village", r"community", r"communities",
+               r"soldiers", r"troops", r"police", r"militants?", r"bomb", r"herders?", r"herdsmen", r"farmers",
+               r"residents", r"church", r"mosque", r"market", r"travellers", r"passengers", r"military", r"camp")
 
 DEATH = _rx(r"kill(?:s|ed|ing)?\b", r"dead\b", r"death", r"dies\b", r"died\b", r"bodies", r"corpses",
             r"casualt", r"injur", r"wounded", r"slain", r"murder", r"lives lost", r"loses? lives")
@@ -62,7 +71,7 @@ ESCALATE = _rx(r"kidnap", r"abduct", r"explosion", r"bomb", r"massacre", r"hosta
 FALSE_FRIENDS = _rx(r"ceasefire", r"fired (?:as|from|by)", r"under fire", r"opens? fire on (?:critics|opposition)",
                     r"fire(?:s|d)? (?:coach|manager|minister|commissioner)", r"crash course", r"market crash",
                     r"crypto crash", r"stock(?:s)? crash", r"price crash", r"attack(?:s|ed)? (?:critics|opposition|govt|government|tinubu|president|governor|policy|bill)",
-                    r"striker", r"goal", r"super eagles", r"falcons", r"afcon", r"premier league", r"fire service")
+                    r"striker", r"goal", r"bird strike", r"human traffick", r"drug traffick", r"traffickers?", r"super eagles", r"falcons", r"afcon", r"premier league", r"fire service")
 
 
 @dataclass(frozen=True)
@@ -89,6 +98,13 @@ def classify(title: str, summary: str = "") -> Verdict:
             cats.append(cat)
             reasons.append(f"{cat}: '{m.group(0).strip()}'")
             severity = max(severity, base)
+    if "security" not in cats:
+        w = WEAK_SECURITY.search(masked)
+        v = VIOLENCE.search(masked) if w else None
+        if w and v:
+            cats.insert(0, "security")
+            reasons.insert(0, f"security: '{w.group(0).strip()}' near '{v.group(0).strip()}'")
+            severity = max(severity, 2)
     if not cats:
         return Verdict((), 0, ())
     if any(c in ("security", "accident", "fire", "flood", "health") for c in cats):

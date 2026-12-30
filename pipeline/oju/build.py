@@ -83,8 +83,9 @@ def collect_news(gaz: Gazetteer, fetcher: Fetcher, statuses: list, previous: lis
         if not isinstance(s, dict) or not s.get("title") or not s.get("url"):
             continue
         v = classify(s["title"], s.get("summary", ""))
-        refreshed.append({**s, "cats": list(v.categories), "sev": v.severity, "why": list(v.reasons),
-                          "states": gaz.tag(f"{s['title']}. {s.get('summary', '')}")})
+        states = gaz.tag(f"{s['title']}. {s.get('summary', '')}")
+        refreshed.append({**s, "cats": list(v.categories), "sev": v.severity, "why": list(v.reasons), "states": states,
+                          "local": bool(states) or bool(news.NIGERIA_RX.search(f"{s['title']} {s.get('summary', '')}"))})
     return news.merge_stories(*groups, previous=refreshed, now=now)
 
 
@@ -114,7 +115,9 @@ def summarize_states(gaz: Gazetteer, stories: list[dict], weather: dict, fires: 
     for f in fires:
         out[f[2]]["fires"] += 1
     for d in disasters:
-        if d.get("state") in out:
+        # Green wildfire alerts repeat what the satellite fire layer shows and
+        # are routine in the dry season, so they don't change a state's level.
+        if d.get("state") in out and not (d.get("type") == "WF" and d.get("level") == "green"):
             out[d["state"]]["disasters"].append(d["id"])
     for o in outages:
         for code in o.get("states") or []:
@@ -299,10 +302,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  areas for contacts: {live.get('areas_source')}")
     for d in live["disasters"][:15]:
         print(f"  gdacs {d['level']:6} {d['type']} {d['state'] or '--'} {d['name']} ({d['from']} to {d['to']})")
-    for code in sorted(levels.get("alert", [])):
-        print(f"  ALERT {code}: {' | '.join(live['states'][code]['reasons'])}")
+    for lvl in ("alert", "watch"):
+        for code in sorted(levels.get(lvl, [])):
+            print(f"  {lvl.upper()} {code}: {' | '.join(live['states'][code]['reasons'])}")
     for s in [x for x in live["stories"] if x["sev"] > 0][:40]:
-        print(f"  sev{s['sev']} {','.join(s['states']) or '--':8} {'/'.join(s['cats']):22} {s['source'][:14]:14} {s['title'][:90]}")
+        print(f"  sev{s['sev']} {'L' if s['local'] else 'F'} {','.join(s['states']) or '--':8} {'/'.join(s['cats']):22} {s['source'][:14]:14} {s['title'][:90]}")
     ok = sum(1 for s in live["sources"] if s["status"] == "ok")
     return 0 if ok else 1
 

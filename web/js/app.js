@@ -140,11 +140,12 @@ function renderNow() {
   sec.append(list);
   panel.append(sec);
 
-  const incidents = live.stories.filter((s) => s.sev > 0 && (!app.catFilter || s.cats.includes(app.catFilter)));
+  const isLocal = (s) => s.local ?? true;
+  const incidents = live.stories.filter((s) => s.sev > 0 && isLocal(s) && (!app.catFilter || s.cats.includes(app.catFilter)));
   const cats = h('div', { class: 'row-wrap' },
     h('button', { class: 'chip small', type: 'button', 'aria-pressed': String(!app.catFilter), onclick: () => { app.catFilter = null; renderNow(); } }, 'All'),
     Object.entries(live.categories).map(([k, v]) => {
-      const n = live.stories.filter((s) => s.sev > 0 && s.cats.includes(k)).length;
+      const n = live.stories.filter((s) => s.sev > 0 && isLocal(s) && s.cats.includes(k)).length;
       return n ? h('button', { class: 'chip small', type: 'button', 'aria-pressed': String(app.catFilter === k), onclick: () => { app.catFilter = app.catFilter === k ? null : k; renderNow(); } }, `${v} ${n}`) : null;
     }));
   const feed = h('div', { class: 'stack' });
