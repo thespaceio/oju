@@ -370,7 +370,12 @@ def build(out_dir: Path, fetcher: Fetcher = fetch, env: dict | None = None, now:
     _write_json(out_dir / "states.json", states_meta)
     _write_json(out_dir / "areas.json", osm_areas if osm_areas else gaz.lga_index(locator))
     tg = env.get("OJU_TELEGRAM_URL", "")
-    _write_json(out_dir / "config.json", {"telegram_url": tg if tg.startswith("https://t.me/") else ""})
+    tomtom = env.get("OJU_TOMTOM_KEY", "").strip()
+    _write_json(out_dir / "config.json", {
+        "telegram_url": tg if tg.startswith("https://t.me/") else "",
+        # A TomTom map key is meant to sit in web pages; restrict it to the site's domain in TomTom's dashboard.
+        "tomtom_key": tomtom if tomtom.replace("-", "").isalnum() and len(tomtom) < 100 else "",
+    })
     _write_json(out_dir / "hotlines.json", json.loads((DATA / "hotlines.json").read_text(encoding="utf-8")))
     return live
 

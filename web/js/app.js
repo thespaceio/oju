@@ -905,14 +905,16 @@ function renderLayerChips() {
   }
 }
 
+const trafficKey = () => app.settings.tomtomKey || app.config?.tomtom_key || '';
+
 function toggleLayer(id) {
-  if (id === 'traffic' && !app.layers.traffic && !app.settings.tomtomKey) {
+  if (id === 'traffic' && !app.layers.traffic && !trafficKey()) {
     openSettings('Traffic needs a free TomTom key. Paste it below; it stays on this device.');
     return;
   }
   app.layers[id] = !app.layers[id];
   const def = LAYERS.find((l) => l.id === id);
-  if (id === 'traffic') app.map.setTraffic(app.settings.tomtomKey, app.layers.traffic);
+  if (id === 'traffic') app.map.setTraffic(trafficKey(), app.layers.traffic);
   else if (def.layers) app.map.setVisible(def.layers, app.layers[id]);
   if (id === 'contacts') updateContactLayer();
   if (id === 'fires' && app.layers.fires && !(app.live?.fires || []).length) {
@@ -945,7 +947,7 @@ function openSettings(message) {
   openDialog('Settings', h('div', { class: 'stack' },
     message ? h('div', { class: 'notice info' }, message) : null,
     h('div', { class: 'field' }, h('label', { for: 's-key' }, 'Traffic (TomTom key)'), key,
-      h('span', { class: 'tiny faint' }, 'Free at developer.tomtom.com. The key is kept in this browser and sent only to TomTom with map tiles.')),
+      h('span', { class: 'tiny faint' }, app.config?.tomtom_key ? 'Traffic already works on this site. Add your own key only if you want to use your own TomTom quota.' : 'Free at developer.tomtom.com. The key is kept in this browser and sent only to TomTom with map tiles.')),
     h('label', { class: 'h-row small', for: 's-saver' }, h('span', {}, 'Data saver: hide news pictures'), saver),
     h('details', { class: 'card', open: app.settings.watched.length ? null : true }, h('summary', {}, 'Alerts'), h('div', { class: 'section' }, alertsSection())),
     h('button', { class: 'btn primary', type: 'button', onclick: () => {
@@ -953,7 +955,7 @@ function openSettings(message) {
       app.settings.dataSaver = saver.checked;
       saveSettings();
       if (app.settings.tomtomKey && message) { app.layers.traffic = true; }
-      app.map.setTraffic(app.settings.tomtomKey, app.layers.traffic);
+      app.map.setTraffic(trafficKey(), app.layers.traffic);
       renderLayerChips(); renderNow(); if (app.selected) renderState(app.selected);
       $('dialog').close();
     } }, 'Save'),
@@ -1054,7 +1056,7 @@ async function boot() {
   app.boundaries = boundaries;
   app.hotlines = hotlines;
   renderState(null);
-  if (app.settings.tomtomKey && app.layers.traffic) app.map.setTraffic(app.settings.tomtomKey, true);
+  if (trafficKey() && app.layers.traffic) app.map.setTraffic(trafficKey(), true);
   await refresh();
   setInterval(refresh, 5 * 60 * 1000);
   setInterval(updateFreshness, 60 * 1000);

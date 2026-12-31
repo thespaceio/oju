@@ -51,6 +51,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ vars.TELEGRAM_CHAT_ID }}
           OJU_TELEGRAM_URL: ${{ vars.OJU_TELEGRAM_URL }}
+          OJU_TOMTOM_KEY: ${{ vars.OJU_TOMTOM_KEY }}
           OJU_PREVIOUS_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data/live.json
         run: python -m oju.build --out _site/data
       - uses: actions/upload-pages-artifact@v3
